@@ -1,0 +1,21 @@
+[package]
+name = "veylor-reverse"
+description = "Companion to zecswap-cli: the Railgun tUSD to shielded TAZ direction, built on the public reverse client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+alloy-primitives = { version = "1.7", features = ["serde"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+zcash_address = "0.14.0"
+zecswap-api = { path = "../../crates/zecswap-api" }
+zecswap-chain = { path = "../../crates/zecswap-chain" }
+zecswap-cli = { path = "../../crates/zecswap-cli" }
+zecswap-client = { path = "../../crates/zecswap-client" }
+
+[workspace]
