@@ -5,8 +5,10 @@ spend key is split `±(e + z)`: the maker holds `e`, the user holds `z`. An Ethe
 out against whichever half is revealed, checking it on Pallas, into the user's private Railgun
 balance, with no user account on-chain. Wallets also take public USDC at deposit addresses of
 their own and shield it into the same balance through the relayer (`docs/deposits.md`). The
-contract can still pay an account (the Base route, shelved for the app, still tested). Clients:
-Veylor, a Vizor fork with Private USD, and the Zapp Android wallet.
+contract can still pay an account (the Base route, shelved for the app, still tested), which
+withdraws what it is paid or signs for a relayer to send it to any address, less a fee
+(`payoutTo`): plain USDC for a wallet with no gas of its own. Clients: Veylor, a Vizor fork with
+Private USD, and the Zapp Android wallet.
 
 This repo is the protocol and the user's side: the contracts, the crates wallets build on, and the
 docs wallets follow. The maker and the relayer are services kept elsewhere. Nothing here
@@ -615,7 +617,9 @@ No hand-written example tests (Conventions). These stand in for them:
   reverse id (`reverseSwapId`) is never a forward one. `deposit` credits only what arrives. A
   payout shields to the note committed at open from a per-swap EIP-1167 vault whose returns can be
   rescued. `claim` is a pull payment, and the revealed share is stored (`Swap.secret`), so nothing
-  reads event logs.
+  reads event logs. A forward swap claimed to an account (no note) leaves by `withdraw` or, once,
+  by `payoutTo` on its user's signature for the address and the relayer's fee, which sets
+  `paidOut` as a Railgun payout does.
 - **Networks.** `Network` (`testnet` or `mainnet`) fixes the Zcash network, chains, Railgun, USDC
   and lightwalletd. librustzcash's final NU7 releases schedule NU7 on both (mainnet 3,543,405,
   testnet 4,465,026). Nothing checks at run time that the crates schedule the next upgrade: move

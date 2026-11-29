@@ -24,10 +24,11 @@ import {Token} from "./Token.sol";
 /// `MIN_WINDOW`, so every window leaves its party time. Reveals make no token calls either: payouts
 /// leave separately, so a paused or blacklisting token cannot revert a reveal.
 ///
-/// A claim pays either the user's account, which withdraws it, or, where Railgun is deployed, the
-/// user's Railgun balance: the maker commits at open to a note the user built, and `payout` can
-/// only shield to it. Such a user has no account on this chain. Its `user` is a key of that swap
-/// alone, which signs for the payout, and relayers send its transactions.
+/// A claim pays either the user's account or, where Railgun is deployed, the user's Railgun
+/// balance: the maker commits at open to a note the user built, and `payout` can only shield to
+/// it. An account withdraws what it is paid, or signs for `payoutTo` to send it to any address.
+/// A user with no account on this chain has a key of that swap alone as its `user`, which signs
+/// for the payout, and relayers send its transactions.
 ///
 /// A swap's terms never change after open, so only their hash is stored: every call on a swap
 /// supplies them again, and the call reverts unless they hash to what open stored. `Opened`
@@ -60,7 +61,7 @@ contract ZecSwap {
         /// `hashTerms` of the terms the swap opened with.
         bytes32 termsHash;
         Stage stage;
-        /// Whether a Railgun payout or reverse refund has left.
+        /// Whether a payout or reverse refund has left.
         bool paidOut;
         /// The share revealed at settlement: the user's once Claimed, the maker's once Refunded.
         /// Kept in storage so the other party can read it without querying logs.
@@ -97,6 +98,8 @@ contract ZecSwap {
     bytes32 private constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 private constant PAYOUT_TYPEHASH = keccak256("Payout(bytes32 id,address relayer,uint128 fee)");
+    bytes32 private constant PAYOUT_TO_TYPEHASH =
+        keccak256("PayoutTo(bytes32 id,address to,address relayer,uint128 fee)");
     bytes32 private constant RESCUE_TYPEHASH =
         keccak256("Rescue(bytes32 id,bytes32 note,address relayer,uint128 fee,uint64 nonce,uint64 deadline)");
     /// secp256k1's n / 2. A signature with a larger `s` is the malleated twin of one without.
@@ -135,6 +138,7 @@ contract ZecSwap {
     event MarkedReady(bytes32 indexed id);
     event Claimed(bytes32 indexed id, uint256 userSecret);
     event PaidOut(bytes32 indexed id, address relayer, uint256 fee);
+    event PaidTo(bytes32 indexed id, address indexed to, address relayer, uint256 fee);
     event Rescued(bytes32 indexed id, address relayer, uint256 fee);
     event Refunded(bytes32 indexed id, uint256 makerSecret);
 
@@ -383,6 +387,31 @@ contract ZecSwap {
         if (noteCommitment(npk, ciphertext) != terms.payoutNote) revert WrongNote();
         _checkSignature(terms.user, keccak256(abi.encode(PAYOUT_TYPEHASH, id, msg.sender, fee)), signature);
         _shieldPayout(id, swap, terms, npk, ciphertext, fee);
+    }
+
+    /// @notice Pays a forward swap claimed to its user's account to `to`, less the fee its user
+    /// signed for the relayer that sends this, so a user with no gas of its own is paid where it
+    /// asks.
+    function payoutTo(bytes32 id, Terms calldata terms, address to, uint128 fee, bytes calldata signature)
+        external
+    {
+        Swap storage swap = _load(id, terms);
+        if (
+            swap.stage != Stage.Claimed || terms.payoutNote != 0 || swap.paidOut
+                || reverseFunding[id].refundNote != 0
+        ) revert WrongStage();
+        if (to == address(0)) revert ZeroAddress();
+        if (fee >= terms.amount) revert InvalidAmount();
+        _checkSignature(
+            terms.user, keccak256(abi.encode(PAYOUT_TO_TYPEHASH, id, to, msg.sender, fee)), signature
+        );
+        uint256 balance = balanceOf[terms.user][terms.token];
+        if (terms.amount > balance) revert InsufficientBalance();
+        swap.paidOut = true;
+        balanceOf[terms.user][terms.token] = balance - terms.amount;
+        Token.transfer(terms.token, to, terms.amount - fee);
+        if (fee > 0) Token.transfer(terms.token, msg.sender, fee);
+        emit PaidTo(id, to, msg.sender, fee);
     }
 
     function _shieldPayout(

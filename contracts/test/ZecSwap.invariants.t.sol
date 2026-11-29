@@ -28,6 +28,7 @@ contract SwapHandler is Test {
         Claimable,
         Refundable,
         Owing,
+        Credited,
         PaidOut
     }
 
@@ -44,6 +45,8 @@ contract SwapHandler is Test {
     );
     bytes32 internal constant READY_TYPEHASH = keccak256("Ready(bytes32 id,uint64 deadline)");
     bytes32 internal constant PAYOUT_TYPEHASH = keccak256("Payout(bytes32 id,address relayer,uint128 fee)");
+    bytes32 internal constant PAYOUT_TO_TYPEHASH =
+        keccak256("PayoutTo(bytes32 id,address to,address relayer,uint128 fee)");
     bytes32 internal constant REFUND_PAYOUT_TYPEHASH =
         keccak256("RefundPayout(bytes32 id,address relayer,uint128 fee)");
     bytes32 internal constant RESCUE_TYPEHASH =
@@ -51,14 +54,13 @@ contract SwapHandler is Test {
 
     ZecSwap public immutable swaps;
     MockRailgun public immutable railgun;
-    address public immutable user = makeAddr("user");
+    address public immutable user;
     address public immutable relayer = makeAddr("relayer");
     address public immutable adapt = makeAddr("relay-adapt");
     address public immutable recipient = makeAddr("recipient");
     address public immutable auth;
     address public immutable escrower;
     address public immutable stranger;
-    uint256 internal immutable authKey;
     uint256 internal immutable escrowerKey;
     uint256 internal immutable strangerKey;
 
@@ -80,16 +82,18 @@ contract SwapHandler is Test {
     bool public inventoryDeparted;
     bool public revealInWindowFailed;
     bool public revealOutsideWindowSucceeded;
-    bool public payoutMissedItsNote;
+    bool public payoutMissedWhatWasSigned;
     bool public payoutRefused;
 
     constructor(ZecSwap swaps_, MockRailgun railgun_, SpendAuthVectors.Vector[] memory keys_) {
         swaps = swaps_;
         railgun = railgun_;
+        (uint256 userKey, uint256 authKey) = (0, 0);
+        (user, userKey) = makeAddrAndKey("user");
         (auth, authKey) = makeAddrAndKey("auth");
         (escrower, escrowerKey) = makeAddrAndKey("escrower");
         (stranger, strangerKey) = makeAddrAndKey("stranger");
-        keyOf[escrower] = escrowerKey;
+        (keyOf[user], keyOf[auth], keyOf[escrower]) = (userKey, authKey, escrowerKey);
         for (uint256 i; i < keys_.length; ++i) {
             keys.push(keys_[i]);
         }
@@ -141,7 +145,7 @@ contract SwapHandler is Test {
         uint128 amount,
         uint32 t0Delay,
         uint32 window,
-        bool shielded
+        uint8 route
     ) external {
         if (full()) return;
         SpendAuthVectors.Vector memory e = keys[nextKey];
@@ -153,10 +157,10 @@ contract SwapHandler is Test {
             uint128(bound(amount, 1, MAX_AMOUNT)),
             [e.x, e.y],
             [z.x, z.y],
-            shielded ? auth : user,
+            route % 4 == 3 ? user : route % 8 == 0 ? makers[(makerSeed + 1) % 2] : auth,
             t0,
             t1,
-            shielded ? commitment(z.k) : bytes32(0)
+            route % 2 == 0 ? commitment(z.k) : bytes32(0)
         );
         bool allowed = timely && t.amount <= credited[t.maker][t.token];
         vm.prank(t.maker);
@@ -165,7 +169,7 @@ contract SwapHandler is Test {
         ) {
             if (!allowed) stepDeparted = true;
             credited[t.maker][t.token] = less(credited[t.maker][t.token], t.amount);
-            record(id, true, t, z.k, e.k, authKey, t.payoutNote);
+            record(id, true, t, z.k, e.k, keyOf[t.user], t.payoutNote);
         } catch {
             if (allowed) stepDeparted = true;
         }
@@ -273,7 +277,31 @@ contract SwapHandler is Test {
             if (
                 !allowed || !shieldedFrom(vault, shields, noteSeed(r), value - fee)
                     || token.balanceOf(relayer) != fees + fee
-            ) payoutMissedItsNote = true;
+            ) payoutMissedWhatWasSigned = true;
+        } else if (allowed) {
+            payoutRefused = true;
+        }
+        observe(r);
+    }
+
+    function payoutTo(uint256 i, uint8 how, uint128 fee) external {
+        if (records.length == 0) return;
+        Record storage r = pickFor(i / 2, i % 2 == 0 ? Want.Credited : Want.Owing);
+        how = fault(how, 4);
+        TestToken token = TestToken(r.terms.token);
+        uint256 amount = r.terms.amount;
+        uint256 has = credited[r.terms.user][address(token)];
+        fee = how == 3 ? r.terms.amount : uint128(bound(fee, 0, amount - 1));
+        bool allowed = how == 0 && wanted(r, Want.Credited) && has >= amount && !token.paused();
+        uint256 received = token.balanceOf(recipient);
+        uint256 fees = token.balanceOf(relayer);
+        if (sendPayoutTo(r, how, fee)) {
+            r.paidOut = true;
+            credited[r.terms.user][address(token)] = less(has, amount);
+            if (
+                !allowed || token.balanceOf(recipient) != received + amount - fee
+                    || token.balanceOf(relayer) != fees + fee
+            ) payoutMissedWhatWasSigned = true;
         } else if (allowed) {
             payoutRefused = true;
         }
@@ -297,7 +325,8 @@ contract SwapHandler is Test {
         uint256 value = token.balanceOf(vault);
         fee = value == 0 ? 0 : uint128(bound(fee, 0, value - 1));
         uint256 seed = uint256(keccak256(abi.encode(r.id, r.rescues)));
-        bool allowed = how == 0 && r.paidOut && value > 0 && !token.paused() && !railgun.paused();
+        bool allowed =
+            how == 0 && r.paidOut && r.note != 0 && value > 0 && !token.paused() && !railgun.paused();
         uint256 shields = railgun.count();
         uint256 fees = token.balanceOf(relayer);
         if (sendRescue(r, how, seed, fee)) {
@@ -305,7 +334,7 @@ contract SwapHandler is Test {
             if (
                 !allowed || !shieldedFrom(vault, shields, seed, value - fee)
                     || token.balanceOf(relayer) != fees + fee
-            ) payoutMissedItsNote = true;
+            ) payoutMissedWhatWasSigned = true;
         } else if (allowed) {
             payoutRefused = true;
         }
@@ -455,6 +484,19 @@ contract SwapHandler is Test {
         }
     }
 
+    function sendPayoutTo(Record storage r, uint8 how, uint128 fee) internal returns (bool ok) {
+        address to = how == 4 ? address(0) : recipient;
+        bytes memory sig = sign(
+            how == 1 ? strangerKey : keyOf[r.terms.user],
+            keccak256(abi.encode(PAYOUT_TO_TYPEHASH, r.id, how == 2 ? relayer : to, relayer, fee))
+        );
+        ZecSwap.Terms memory t = r.terms;
+        vm.prank(relayer);
+        try swaps.payoutTo(r.id, t, to, fee, sig) {
+            ok = true;
+        } catch {}
+    }
+
     function sendRescue(Record storage r, uint8 how, uint256 seed, uint128 fee) internal returns (bool ok) {
         uint64 nonce = how != 2 ? r.rescues : r.rescues == 0 ? 1 : r.rescues - 1;
         uint64 deadline = uint64(how == 3 ? block.timestamp - 1 : block.timestamp + 5 minutes);
@@ -524,7 +566,10 @@ contract SwapHandler is Test {
         if (want == Want.Readyable) return r.stage == ZecSwap.Stage.Open && block.timestamp < r.terms.t0;
         if (want == Want.Claimable) return claimable(r);
         if (want == Want.Refundable) return refundable(r);
-        if (want == Want.PaidOut) return r.paidOut;
+        if (want == Want.Credited) {
+            return r.forward && r.note == 0 && r.stage == ZecSwap.Stage.Claimed && !r.paidOut;
+        }
+        if (want == Want.PaidOut) return r.paidOut && r.note != 0;
         return r.note != 0 && !r.paidOut
             && r.stage == (r.forward ? ZecSwap.Stage.Claimed : ZecSwap.Stage.Refunded);
     }
@@ -637,11 +682,11 @@ contract ZecSwapInvariantTest is SpendAuthVectors {
         assertFalse(handler.revealOutsideWindowSucceeded());
     }
 
-    function invariant_tokensLeaveOnlyForSignedNotes() public view {
-        assertFalse(handler.payoutMissedItsNote());
+    function invariant_tokensLeaveOnlyAsSigned() public view {
+        assertFalse(handler.payoutMissedWhatWasSigned());
     }
 
-    function invariant_whatIsOwedToRailgunCanAlwaysLeave() public view {
+    function invariant_whatIsOwedCanAlwaysLeave() public view {
         assertFalse(handler.payoutRefused());
     }
 
