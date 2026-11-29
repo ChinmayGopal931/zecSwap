@@ -21,7 +21,16 @@ cargo +1.92.0 build --locked --manifest-path examples/testnet-roundtrip/Cargo.to
 
 ## Receive the forward payout
 
-Follow the [public testnet quickstart](https://docs.veylor.cash/quickstart/) to export the network settings, create the CLI wallet and fund its Orchard address with TAZ. Keep the wallet directory and all swap state between commands. On a new wallet, record a Sepolia block **before** receiving the first payout so the Railgun scanner can find the note.
+Use the **Connect to testnet** and **Preview a quote** sections of the [public quickstart](https://docs.veylor.cash/quickstart/) in this checkout to set the network variables and check the live services. For a fresh test wallet, set an absolute data directory, run `init` once, then send TAZ to the printed Orchard address. Keep the wallet directory and all swap state between commands.
+
+```bash
+export ZECSWAP_CLI_DIR="$HOME/.veylor/bridge-testnet"
+cli="$CARGO_TARGET_DIR/debug/zecswap-cli"
+"$cli" --network testnet init
+"$cli" --network testnet status
+```
+
+Record a Sepolia block **before** receiving the first payout so the Railgun scanner can find the note.
 
 ```bash
 block=$(curl -fsS -H 'Content-Type: application/json' \
@@ -32,9 +41,11 @@ export RAILGUN_ARTIFACTS="$ZECSWAP_CLI_DIR/railgun-artifacts"
 mkdir -p "$RAILGUN_ARTIFACTS"
 ```
 
-For the same size as this trial, preview a forward quote for `units=2000000` and check the spendable TAZ, opening fee and relayer terms. Run the quickstart’s shielded swap **once** with that unit count. On a resumed wallet, use a start block at or before the first payout. The balance reader reports whether the received tUSD is spendable.
+For the same size as this trial, preview a forward quote for `units=2000000` and check the spendable TAZ, opening fee and relayer terms. Run the shielded swap **once**. The balance reader reports whether the received tUSD is spendable. On a resumed wallet, use a start block at or before the first payout.
 
 ```bash
+"$cli" --network testnet swap --units 2000000 \
+  --relayer "$ZECSWAP_RELAYER_URL" --max-open-fee 20000 --max-fee 100000
 node examples/testnet-roundtrip/fund.cjs balance
 ```
 
