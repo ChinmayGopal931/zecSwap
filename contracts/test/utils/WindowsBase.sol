@@ -19,6 +19,8 @@ abstract contract WindowsBase is SpendAuthVectors {
     );
     bytes32 internal constant READY_TYPEHASH = keccak256("Ready(bytes32 id,uint64 deadline)");
     bytes32 internal constant PAYOUT_TYPEHASH = keccak256("Payout(bytes32 id,address relayer,uint128 fee)");
+    bytes32 internal constant PAYOUT_TO_TYPEHASH =
+        keccak256("PayoutTo(bytes32 id,address to,address relayer,uint128 fee)");
     bytes32 internal constant REFUND_PAYOUT_TYPEHASH =
         keccak256("RefundPayout(bytes32 id,address relayer,uint128 fee)");
     bytes32 internal constant RESCUE_TYPEHASH =

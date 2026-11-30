@@ -3,9 +3,9 @@ pragma solidity 0.8.28;
 
 import {ZecSwap} from "../../src/ZecSwap.sol";
 import {IRailgun} from "../../src/ShieldVault.sol";
-import {WindowsBase} from "../utils/WindowsBase.sol";
+import {SwapFixture} from "../utils/SwapFixture.sol";
 
-contract DigestsFfiTest is WindowsBase {
+contract DigestsFfiTest is SwapFixture {
     ZecSwap internal swaps;
 
     function setUp() public override {
@@ -54,6 +54,13 @@ contract DigestsFfiTest is WindowsBase {
         assertEq(rust(a), digestOf(keccak256(abi.encode(PAYOUT_TYPEHASH, id, relayer, fee))));
     }
 
+    function testFuzz_payoutToDigestMatches(bytes32 id, address to, address relayer, uint128 fee) public {
+        string[] memory a = new string[](5);
+        (a[0], a[1], a[2], a[3], a[4]) =
+            ("payout-to", vm.toString(id), vm.toString(to), vm.toString(relayer), vm.toString(fee));
+        assertEq(rust(a), digestOf(keccak256(abi.encode(PAYOUT_TO_TYPEHASH, id, to, relayer, fee))));
+    }
+
     function testFuzz_refundPayoutDigestMatches(bytes32 id, address relayer, uint128 fee) public {
         string[] memory a = new string[](4);
         (a[0], a[1], a[2], a[3]) = ("refund-payout", vm.toString(id), vm.toString(relayer), vm.toString(fee));
@@ -79,6 +86,61 @@ contract DigestsFfiTest is WindowsBase {
         assertEq(
             rust(a), digestOf(keccak256(abi.encode(RESCUE_TYPEHASH, id, note, relayer, fee, nonce, deadline)))
         );
+    }
+
+    function testFuzz_everyPayoutSignedOverRustsDigestLandsOnAnyChain(
+        uint8 kind,
+        uint128 fee,
+        address to,
+        uint64 chainId
+    ) public {
+        vm.chainId(bound(chainId, 1, type(uint64).max));
+        kind %= 4;
+        fee = uint128(bound(fee, 0, AMOUNT - 1));
+        Case memory c = kind == 2
+            ? openEscrow(swaps, 0, 1, AMOUNT)
+            : openWith(swaps, 0, 1, AMOUNT, kind == 1 ? bytes32(0) : commitmentOf(1));
+        settle(c, kind != 2);
+        vm.assume(
+            to != address(0) && to != address(swaps) && to != swaps.vaultOf(c.id)
+                && to != address(swaps.VAULT_LOGIC()) && to != address(railgun)
+        );
+        vm.prank(relayer);
+        (bool ok,) = address(swaps).call(paying(c, kind, kind == 3 ? 0 : fee, to));
+        assertTrue(ok, "a payout signed over Rust's digest");
+        if (kind == 3) rescuing(c, fee);
+    }
+
+    function paying(Case memory c, uint8 kind, uint128 fee, address to) internal returns (bytes memory) {
+        (bytes32 npk, IRailgun.ShieldCiphertext memory ct) = noteOf(1);
+        string[] memory a = new string[](kind == 1 ? 5 : 4);
+        (a[0], a[1], a[2], a[3]) = ("payout", vm.toString(c.id), vm.toString(relayer), vm.toString(fee));
+        if (kind == 1) {
+            (a[0], a[2], a[3], a[4]) = ("payout-to", vm.toString(to), vm.toString(relayer), vm.toString(fee));
+            return abi.encodeCall(ZecSwap.payoutTo, (c.id, c.terms, to, fee, signed(c, rust(a))));
+        }
+        if (kind == 2) {
+            a[0] = "refund-payout";
+            return abi.encodeCall(ZecSwap.refundPayout, (c.id, c.terms, npk, ct, fee, signed(c, rust(a))));
+        }
+        return abi.encodeCall(ZecSwap.payout, (c.id, c.terms, npk, ct, fee, signed(c, rust(a))));
+    }
+
+    function rescuing(Case memory c, uint128 fee) internal {
+        usdc.mint(swaps.vaultOf(c.id), AMOUNT);
+        (bytes32 npk, IRailgun.ShieldCiphertext memory ct) = noteOf(2);
+        string[] memory r = new string[](7);
+        (r[0], r[1], r[2], r[3]) =
+            ("rescue", vm.toString(c.id), vm.toString(commitmentOf(2)), vm.toString(relayer));
+        (r[4], r[5], r[6]) = (vm.toString(fee), "0", vm.toString(block.timestamp));
+        bytes memory sig = signed(c, rust(r));
+        vm.prank(relayer);
+        swaps.rescue(c.id, c.terms, npk, ct, fee, 0, uint64(block.timestamp), sig);
+    }
+
+    function signed(Case memory c, bytes32 digest) internal pure returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(c.authKey, digest);
+        return abi.encodePacked(r, s, v);
     }
 
     function testFuzz_openReverseDigestMatchesAndLands(

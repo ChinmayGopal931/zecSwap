@@ -5,10 +5,10 @@ spend key is split `±(e + z)`: the maker holds `e`, the user holds `z`. An Ethe
 out against whichever half is revealed, checking it on Pallas, into the user's private Railgun
 balance, with no user account on-chain. Wallets also take public USDC at deposit addresses of
 their own and shield it into the same balance through the relayer (`docs/deposits.md`). The
-contract can still pay an account (the Base route, shelved for the app, still tested), which
-withdraws what it is paid or signs for a relayer to send it to any address, less a fee
-(`payoutTo`): plain USDC for a wallet with no gas of its own. Clients: Veylor, a Vizor fork with
-Private USD, and the Zapp Android wallet.
+contract can still pay a swap with no note in plain tokens (the Base route, shelved for the app,
+still tested): `payoutTo` sends them once to any address the user names, sent by the user or,
+on its signature, by a relayer for a fee: plain USDC for a wallet with no gas of its own.
+Clients: Veylor, a Vizor fork with Private USD, and the Zapp Android wallet.
 
 This repo is the protocol and the user's side: the contracts, the crates wallets build on, and the
 docs wallets follow. The maker and the relayer are services kept elsewhere. Nothing here
@@ -46,7 +46,7 @@ scripts/sim-mutants.py 0..150                           # breaks 166 client, rel
 ZECSWAP_SIM_WORKERS=2 scripts/sim-mutants.py 0..150      # the same lines in the same order, two mutants at once, each in its own copy of the checkout and its target under target/sim-mutants (copy-on-write clones on APFS, which cargo takes as fresh; reflinks or whole copies elsewhere), removed at the end; the workers share CARGO_BUILD_JOBS and ZECSWAP_SIM_THREADS, so each costs a build's and a survey's memory, and on disk only what its builds change (a clone of a 3 GB target costs next to nothing until then); with incremental builds it no longer pays on ten cores, where eight relayer mutants took 231 s on two copies and 267 s on three against 140 s in place
 cargo clippy --workspace --all-targets; cargo fmt --all
 (cd contracts && forge test)                            # FOUNDRY_DISABLE_NIGHTLY_WARNING=1 hides the nightly banner
-(cd contracts && FOUNDRY_PROFILE=soak forge test --no-match-path 'test/{fork,ffi}/*')  # ~1 h: 4096×256 stateful runs, 65536 fuzz runs; the coverage corpus in cache/ carries over
+(cd contracts && FOUNDRY_PROFILE=soak forge test --no-match-path 'test/{fork,ffi}/*')  # 4096×256 stateful runs, 65536 fuzz runs: 4½ h of CPU, 1¾ h on four threads (-j 4), its longest suite 1 h 20 min; the coverage corpus in cache/ carries over
 # Mutation testing (pip install slither-analyzer; solc 0.8.28 on PATH) edits sources in place: run it on a copy of contracts/
 slither-mutate src --test-dir test --test-cmd 'FOUNDRY_FUZZ_RUNS=128 FOUNDRY_INVARIANT_RUNS=32 FOUNDRY_INVARIANT_DEPTH=64 forge test' --timeout 180
 (cd contracts && ETH_RPC_URL=… forge test --match-path 'test/fork/*' --isolate -vv)   # real Railgun, USDC and sanctions oracle
@@ -393,8 +393,8 @@ No hand-written example tests (Conventions). These stand in for them:
   checks were never meant to hold. The same command again prints what was kept.
 - **Its teeth.** `scripts/sim-mutants.py` removes a rule from the client, the relayer's checks
   or the command-line wallet and fails if no seed notices: forward, the ready depth, the opening's
-  depth before a deposit, the payout's and the withdrawal's before a swap is called paid, the claim
-  margin, the deposit deadline,
+  depth before a deposit, the payout's before a swap is called paid, into Railgun and to an
+  account, the claim margin, the deposit deadline,
   the terms check, the fee cap, the claim window's start, the maker's hour after `t1`; reverse, no
   ready after a refund,
   the whole deposit before a ready, a ready's life before `t0`, saving a ready's deadline and a
@@ -522,10 +522,16 @@ No hand-written example tests (Conventions). These stand in for them:
   `docs/local/open-findings.md`. Seeds outside the default ranges may fail on one of them.
 - **Known answers** from outside implementations: Railgun's engine (`zecswap-railgun`), ethers'
   deposit addresses, the contract's hashes, Railgun's SDK funding vector, the audit's 97 window
-  cases (`windows_spec.rs`), librustzcash's NU7 heights and circuit, the Android port's vectors
-  (`zecswap-jni/tests`), and in Foundry `test/Vectors.t.sol`.
-- **The contract**: Foundry's stateful invariants (`test/*.invariants.t.sol`), the fork tests and
-  the Rust-against-Solidity fuzzing (`test/ffi`).
+  cases (`windows_spec.rs`, and against the contract `test/ffi/WindowsSpecFfi.t.sol`),
+  librustzcash's NU7 heights and circuit, the Android port's vectors (`zecswap-jni/tests`), and in
+  Foundry `test/Vectors.t.sol`.
+- **The contract**: Foundry's stateful invariants (`test/*.invariants.t.sol`, which fail on any
+  revert; `Ledger.invariants.t.sol` keeps every party's books to the unit among makers, users,
+  relayers and hostile tokens), properties at every edge and over whole small domains (Pallas
+  against an independent affine reference, the windows at each deadline ±1, signatures,
+  encodings, payouts, tokens and re-entry, vaults, ids, refusals, and `RevealGas.t.sol`: every
+  reveal a quarter under `REVEAL_GAS`, `ZECSWAP_NEW_SLOT_GAS` pricing new storage as a fork
+  might), the fork tests and the Rust-against-Solidity fuzzing (`test/ffi`).
 
 ## How it behaves
 
@@ -541,7 +547,7 @@ No hand-written example tests (Conventions). These stand in for them:
   `READY_DEPTH` (2) blocks above it; a reverse claim one with `REVERSE_READY_DEPTH` (4) above it;
   and a wallet pays its ZEC in only once the swap's opening has `READY_DEPTH` above it
   (`User::verify`), so no reorg the design allows can take the swap from under the deposit, and
-  calls a swap paid only once its payout, or the withdrawal to its account, has as many above it
+  calls a swap paid only once its payout, into Railgun or to its account, has as many above it
   (`User::claim`).
   The audit's 97 cases replay against them (`crates/zecswap-chain/tests/windows-spec-vectors.json`,
   `windows_spec.rs`).
@@ -617,9 +623,11 @@ No hand-written example tests (Conventions). These stand in for them:
   reverse id (`reverseSwapId`) is never a forward one. `deposit` credits only what arrives. A
   payout shields to the note committed at open from a per-swap EIP-1167 vault whose returns can be
   rescued. `claim` is a pull payment, and the revealed share is stored (`Swap.secret`), so nothing
-  reads event logs. A forward swap claimed to an account (no note) leaves by `withdraw` or, once,
-  by `payoutTo` on its user's signature for the address and the relayer's fee, which sets
-  `paidOut` as a Railgun payout does.
+  reads event logs. A claim credits no account but a reverse escrow's maker: a forward swap's
+  amount waits for its one payout, `payout` into Railgun or, with no note, `payoutTo` to any
+  address, sent by its user or by a relayer on the user's signature for the address and the
+  relayer's fee. Both set `paidOut`. `balanceOf` holds makers' inventory, refunds and reverse
+  claims, and `withdraw` takes from it.
 - **Networks.** `Network` (`testnet` or `mainnet`) fixes the Zcash network, chains, Railgun, USDC
   and lightwalletd. librustzcash's final NU7 releases schedule NU7 on both (mainnet 3,543,405,
   testnet 4,465,026). Nothing checks at run time that the crates schedule the next upgrade: move

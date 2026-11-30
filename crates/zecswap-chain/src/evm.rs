@@ -47,7 +47,7 @@ const SEND_RETRY_DELAY: Duration = Duration::from_secs(3);
 const BATCH: usize = 100;
 const PROTECT_BLOCKS: u64 = 25;
 const PROTECT_MARGIN_BLOCKS: u64 = 5;
-const REVEAL_GAS: u64 = 400_000;
+const REVEAL_GAS: u64 = 600_000;
 const REPRICE_BLOCKS: u64 = 3;
 const QUEUED_BLOCKS: u64 = 6;
 const NONCE_TAKEN_READS: u32 = 3;
@@ -110,6 +110,7 @@ sol! {
         function ready(bytes32 id, TermsWords terms) external;
         function claim(bytes32 id, TermsWords terms, uint256 userSecret) external;
         function payout(bytes32 id, TermsWords terms, bytes32 npk, ShieldCiphertextWords ciphertext, uint128 fee, bytes signature) external;
+        function payoutTo(bytes32 id, TermsWords terms, address to, uint128 fee, bytes signature) external;
         function rescue(bytes32 id, TermsWords terms, bytes32 npk, ShieldCiphertextWords ciphertext, uint128 fee, uint64 nonce, uint64 deadline, bytes signature) external;
         function rescueNonces(bytes32 id) external view returns (uint64);
         function refund(bytes32 id, TermsWords terms, uint256 makerSecret) external;
@@ -1250,6 +1251,21 @@ impl Settlement {
             fee,
             signature.to_vec().into(),
         );
+        Ok(self.submit(call).await?.transaction_hash)
+    }
+
+    #[tracing::instrument(skip_all, fields(swap_id = %id, operation = "payout_to", chain = "evm"))]
+    pub async fn payout_to(
+        &self,
+        id: B256,
+        terms: &Terms,
+        to: Address,
+        fee: u128,
+        signature: &[u8],
+    ) -> Result<B256, Error> {
+        let call =
+            self.contract
+                .payoutTo(id, terms_words(terms), to, fee, signature.to_vec().into());
         Ok(self.submit(call).await?.transaction_hash)
     }
 

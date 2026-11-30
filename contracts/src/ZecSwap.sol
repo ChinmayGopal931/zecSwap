@@ -24,11 +24,11 @@ import {Token} from "./Token.sol";
 /// `MIN_WINDOW`, so every window leaves its party time. Reveals make no token calls either: payouts
 /// leave separately, so a paused or blacklisting token cannot revert a reveal.
 ///
-/// A claim pays either the user's account or, where Railgun is deployed, the user's Railgun
-/// balance: the maker commits at open to a note the user built, and `payout` can only shield to
-/// it. An account withdraws what it is paid, or signs for `payoutTo` to send it to any address.
-/// A user with no account on this chain has a key of that swap alone as its `user`, which signs
-/// for the payout, and relayers send its transactions.
+/// A forward claim holds the amount for the swap's one payout: into the user's Railgun balance,
+/// where the maker commits at open to a note the user built and `payout` can only shield to it,
+/// or as plain tokens that `payoutTo` sends wherever `user` asks. A user with no account on this
+/// chain has a key of that swap alone as its `user`, which signs for the payout, and relayers
+/// send its transactions.
 ///
 /// A swap's terms never change after open, so only their hash is stored: every call on a swap
 /// supplies them again, and the call reverts unless they hash to what open stored. `Opened`
@@ -53,7 +53,7 @@ contract ZecSwap {
         uint64 t0;
         /// After this the maker may refund a `Ready` swap.
         uint64 t1;
-        /// The `noteCommitment` of the Railgun note a claim pays; zero pays `user`'s balance.
+        /// The `noteCommitment` of the Railgun note a claim pays; zero pays where `user` asks.
         bytes32 payoutNote;
     }
 
@@ -118,7 +118,7 @@ contract ZecSwap {
     mapping(bytes32 id => Swap) private swaps;
     /// @notice Keyed by `keccak256(abi.encode(maker, makerKey))`: a maker's share is single-use.
     mapping(bytes32 makerKey => bool) public makerKeyUsed;
-    /// @notice What each account can withdraw: makers' inventory and users' claimed payouts.
+    /// @notice What each account can withdraw: makers' inventory, refunds and reverse claims.
     mapping(address owner => mapping(address token => uint256)) public balanceOf;
 
     event Deposited(address indexed owner, address indexed token, uint256 amount);
@@ -359,15 +359,15 @@ contract ZecSwap {
         emit MarkedReady(id);
     }
 
-    /// @notice Reveals the user's share and credits the amount to the user to withdraw at will,
-    /// or holds it for `payout` into Railgun. Callable by anyone, in the claim's window.
+    /// @notice Reveals the user's share. A forward swap's amount is held for its payout; a reverse
+    /// escrow's is credited to its maker to withdraw. Callable by anyone, in the claim's window.
     function claim(bytes32 id, Terms calldata terms, uint256 userSecret) external {
         Swap storage swap = _load(id, terms);
         if (!_claimable(id, swap, terms)) revert NotNow();
         if (!Pallas.isSpendAuthMul(userSecret, terms.userKey[0], terms.userKey[1])) revert WrongSecret();
         swap.stage = Stage.Claimed;
         swap.secret = userSecret;
-        if (terms.payoutNote == 0) balanceOf[terms.user][terms.token] += terms.amount;
+        if (reverseFunding[id].refundNote != 0) balanceOf[terms.user][terms.token] += terms.amount;
         emit Claimed(id, userSecret);
     }
 
@@ -389,9 +389,8 @@ contract ZecSwap {
         _shieldPayout(id, swap, terms, npk, ciphertext, fee);
     }
 
-    /// @notice Pays a forward swap claimed to its user's account to `to`, less the fee its user
-    /// signed for the relayer that sends this, so a user with no gas of its own is paid where it
-    /// asks.
+    /// @notice Pays a claimed forward swap with no payout note to `to`, once, less the fee its user
+    /// signed for the relayer that sends this. Its user may send it itself, unsigned.
     function payoutTo(bytes32 id, Terms calldata terms, address to, uint128 fee, bytes calldata signature)
         external
     {
@@ -400,15 +399,18 @@ contract ZecSwap {
             swap.stage != Stage.Claimed || terms.payoutNote != 0 || swap.paidOut
                 || reverseFunding[id].refundNote != 0
         ) revert WrongStage();
-        if (to == address(0)) revert ZeroAddress();
+        // Nothing could ever move tokens out of these again.
+        if (
+            to == address(0) || to == address(this) || to == vaultOf(id) || to == address(VAULT_LOGIC)
+                || to == address(RAILGUN)
+        ) revert ZeroAddress();
         if (fee >= terms.amount) revert InvalidAmount();
-        _checkSignature(
-            terms.user, keccak256(abi.encode(PAYOUT_TO_TYPEHASH, id, to, msg.sender, fee)), signature
-        );
-        uint256 balance = balanceOf[terms.user][terms.token];
-        if (terms.amount > balance) revert InsufficientBalance();
+        if (msg.sender != terms.user) {
+            _checkSignature(
+                terms.user, keccak256(abi.encode(PAYOUT_TO_TYPEHASH, id, to, msg.sender, fee)), signature
+            );
+        }
         swap.paidOut = true;
-        balanceOf[terms.user][terms.token] = balance - terms.amount;
         Token.transfer(terms.token, to, terms.amount - fee);
         if (fee > 0) Token.transfer(terms.token, msg.sender, fee);
         emit PaidTo(id, to, msg.sender, fee);

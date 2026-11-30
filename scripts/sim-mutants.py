@@ -97,8 +97,12 @@ MUTANTS = {
             "        self.caught_up(swap, |chain| chain.paid_out).await?;",
         ),
     ]),
-    "withdrawal-depth-0": (FORWARD, [
-        (USER, "        self.withdrawn_deep(tx, chain.token).await?;\n", ""),
+    "account-payout-depth-0": (FORWARD, [
+        (
+            USER,
+            '        self.deep(swap, "account payout", |chain| chain.paid_out)\n            .await?;\n',
+            "",
+        ),
     ]),
     "no-claim-margin": (FORWARD, [
         (

@@ -17,7 +17,7 @@ runs = 1024
 [profile.default.invariant]
 runs = 256
 depth = 128
-fail_on_revert = false
+fail_on_revert = true
 corpus_dir = "cache/invariant-corpus"
 
 [profile.soak.fuzz]
