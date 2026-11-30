@@ -95,6 +95,22 @@ impl Domain {
         self.digest(&[&keccak(&[PAYOUT_TYPE]), id, &address(relayer), &uint(fee)])
     }
 
+    pub fn payout_to(
+        &self,
+        id: &[u8; 32],
+        to: &[u8; 20],
+        relayer: &[u8; 20],
+        fee: u128,
+    ) -> [u8; 32] {
+        self.digest(&[
+            &keccak(&[b"PayoutTo(bytes32 id,address to,address relayer,uint128 fee)"]),
+            id,
+            &address(to),
+            &address(relayer),
+            &uint(fee),
+        ])
+    }
+
     pub fn rescue(
         &self,
         id: &[u8; 32],

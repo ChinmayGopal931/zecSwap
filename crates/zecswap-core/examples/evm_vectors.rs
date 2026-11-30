@@ -25,6 +25,12 @@ fn main() {
                     &fixed(relayer),
                     fee.parse().expect("a decimal fee"),
                 ),
+                ("payout-to", [id, to, relayer, fee]) => domain.payout_to(
+                    &fixed(id),
+                    &fixed(to),
+                    &fixed(relayer),
+                    fee.parse().expect("a decimal fee"),
+                ),
                 ("refund-payout", [id, relayer, fee]) => domain.refund_payout(
                     &fixed(id),
                     &fixed(relayer),
@@ -78,6 +84,17 @@ fn main() {
         [mode, k] if mode == "mul" => {
             let point = share(k.trim_start_matches("0x")).public().to_affine_bytes();
             println!("0x{}", hex(&point));
+        }
+        [mode, x, y] if mode == "on-curve" => {
+            let accepted = PublicShare::from_affine_bytes(&affine(x, y)).is_ok();
+            println!("0x{}", hex(&word(accepted)));
+        }
+        [mode, k, x, y] if mode == "spend-auth" => {
+            let accepted = SecretShare::from_be_bytes(&fixed(k))
+                .ok()
+                .zip(PublicShare::from_affine_bytes(&affine(x, y)).ok())
+                .is_some_and(|(share, key)| share.public() == key);
+            println!("0x{}", hex(&word(accepted)));
         }
         [
             mode,
@@ -190,7 +207,7 @@ fn main() {
         [] => print_vectors(256),
         [count] => print_vectors(count.parse().expect("count must be a number")),
         _ => panic!(
-            "usage: evm_vectors [count] | mul <k> | terms <...> | deposit-nonce <...> | receive-digest <...> | deposit-rescue <...>"
+            "usage: evm_vectors [count] | mul <k> | on-curve <x> <y> | spend-auth <k> <x> <y> | terms <...> | deposit-nonce <...> | receive-digest <...> | deposit-rescue <...>"
         ),
     }
 }
@@ -228,6 +245,19 @@ fn share(k: &str) -> SecretShare {
     let mut padded = [0; 32];
     padded[32 - bytes.len()..].copy_from_slice(&bytes);
     SecretShare::from_be_bytes(&padded).expect("scalar in (0, q)")
+}
+
+fn affine(x: &str, y: &str) -> [u8; 64] {
+    let mut point = [0; 64];
+    point[..32].copy_from_slice(&fixed::<32>(x));
+    point[32..].copy_from_slice(&fixed::<32>(y));
+    point
+}
+
+fn word(value: bool) -> [u8; 32] {
+    let mut word = [0; 32];
+    word[31] = value.into();
+    word
 }
 
 fn fixed<const N: usize>(text: &str) -> [u8; N] {

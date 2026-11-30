@@ -1,0 +1,45 @@
+{
+  "chainId": 1,
+  "zcashNetwork": "mainnet",
+  "contract": "0x5c02d1b77993ff53d65fe55e181957f2f9aa2a55",
+  "token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+  "railgun": "0xFA7093CDD9EE6932B4eb2c9e1cde7CE00B1FA4b9",
+  "minWindowSeconds": 3600,
+  "lateWindowSeconds": 86400,
+  "deploymentTransaction": "0xb4a125e78084c195723db1c2ca0ac154a043653b1f2e2310a7975f1242e9828d",
+  "deploymentBlock": 26524395,
+  "deploymentGasUsed": 4128695,
+  "deploymentGasPriceWei": 56184129,
+  "deployedAt": "2026-11-30",
+  "deployer": "0x4370eeaa6becf1daef21deeb0379eb7f6caef7ef",
+  "maker": "0x4370eeaa6becf1daef21deeb0379eb7f6caef7ef",
+  "relayer": "0xcBcb5f57C79C88a0E4BB450289dE2088958A017F",
+  "replaces": "0xeB3A00bcB6c9fF626fE57a5dBbDCf01730e7898f",
+  "sourceCommit": "8db948258458ff4452576f85e374d93a1c38668f",
+  "status": "live",
+  "vaultLogic": "0x4b5D03aB03B77AA8bB034A61Cde9687EfEAaCa2d",
+  "adds": "payoutTo: a forward swap with no payout note, once claimed, paid to any address its user names, or signs for less a relayer's fee",
+  "servicesSince": "2026-11-30T00:09:51Z",
+  "inventory": "137839301",
+  "inventoryMigrationTransactions": [
+    {
+      "hash": "0x8d85e6a7d552e6bad9a896ca4dc2f3ff2b7c33579c7f6cad3b2e99de199a3764",
+      "block": 26524404,
+      "gasUsed": 47302,
+      "step": "withdraw from 0xeB3A00bc"
+    },
+    {
+      "hash": "0xfef1a6394bcb3b6c451f1f95e155b8f34cd5ed160cc8688f19cbe9dd55ecd712",
+      "block": 26524406,
+      "gasUsed": 55570,
+      "step": "approve, through Flashbots Protect"
+    },
+    {
+      "hash": "0xacfd4208370f6cd383f3918ce613d44eb6dc8eb59e45f0fae43ca4ecbe9f2e9e",
+      "block": 26524407,
+      "gasUsed": 95192,
+      "step": "deposit, through Flashbots Protect"
+    }
+  ],
+  "etherscan": "source verified on Etherscan (2026-11-30) for the contract and its vault logic"
+}

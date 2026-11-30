@@ -5,10 +5,10 @@ leaves Zcash's shielded pool, your USDC lands in your private [Railgun](https://
 balance, and no Ethereum account of yours appears on-chain. Nobody holds the funds in between:
 every swap either completes or unwinds.
 
-In beta on Ethereum mainnet, and not yet externally audited. The live contract, since 2026-10-22,
-is [`0xeB3A00bcB6c9fF626fE57a5dBbDCf01730e7898f`](https://etherscan.io/address/0xeB3A00bcB6c9fF626fE57a5dBbDCf01730e7898f).
+In beta on Ethereum mainnet, and not yet externally audited. The live contract, since 2026-11-30,
+is [`0x5c02d1b77993ff53d65fe55e181957f2f9aa2a55`](https://etherscan.io/address/0x5c02d1b77993ff53d65fe55e181957f2f9aa2a55).
 The Sepolia testnet runs the same contract, with shorter windows, at
-[`0x459b0a69e0f736666b66a3ffe0fc17c11f05980d`](https://sepolia.etherscan.io/address/0x459b0a69e0f736666b66a3ffe0fc17c11f05980d).
+[`0x62ce626c5a30528b8ee33145d491785082a6cf8a`](https://sepolia.etherscan.io/address/0x62ce626c5a30528b8ee33145d491785082a6cf8a).
 The [Veylor](https://veylor.cash) wallet runs the user's side.
 
 ## How it works

@@ -266,28 +266,31 @@ impl User {
 
     async fn claim_to_account(&self, swap: &UserSwap) -> Result<Paid> {
         let chain = self.state(swap).await?;
-        let amount = match chain.stage {
+        match chain.stage {
             Stage::Refunded => bail!("the maker refunded the swap"),
-            Stage::Claimed => self.settlement.balance_of(chain.user, chain.token).await?,
+            Stage::Claimed if chain.paid_out => {
+                return Ok(Paid {
+                    amount: 0,
+                    tx: None,
+                });
+            }
+            Stage::Claimed => {}
             Stage::Open | Stage::Ready => {
                 self.claim_window(swap).await?;
                 let keys = self.keys(swap.index)?;
                 self.settlement
                     .claim(swap.swap_id, &self.terms(swap)?, &keys.share)
                     .await?;
-                chain.amount
             }
-        };
-        if amount == 0 {
-            return Ok(Paid { amount, tx: None });
         }
         let tx = self
             .settlement
-            .withdraw(chain.token, amount, chain.user)
+            .payout_to(swap.swap_id, &self.terms(swap)?, chain.user, 0, &[])
             .await?;
-        self.withdrawn_deep(tx, chain.token).await?;
+        self.deep(swap, "account payout", |chain| chain.paid_out)
+            .await?;
         Ok(Paid {
-            amount,
+            amount: chain.amount,
             tx: Some(tx),
         })
     }
@@ -501,28 +504,6 @@ impl User {
             ensure!(
                 Instant::now() < deadline,
                 "the swap's {what} never got {READY_DEPTH} blocks deep"
-            );
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    }
-
-    async fn withdrawn_deep(&self, tx: B256, token: Address) -> Result<()> {
-        let deadline = Instant::now() + CATCH_UP;
-        loop {
-            let head = self.settlement.head().await?;
-            if self
-                .settlement
-                .transaction_facts(tx, token)
-                .await?
-                .is_some_and(|facts| {
-                    facts.succeeded && facts.block_number + READY_DEPTH <= head.number
-                })
-            {
-                return Ok(());
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "the withdrawal {tx} never got {READY_DEPTH} blocks deep"
             );
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
