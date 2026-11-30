@@ -16,7 +16,6 @@ use crate::Session;
 use crate::store::Store;
 
 const STATE: &str = "swap.json";
-const NEXT_INDEX: &str = "next-swap-index.json";
 const CHAIN_POLL: Duration = Duration::from_secs(15);
 const FEE_POLL: Duration = Duration::from_secs(5);
 const FEE_RESEND: u32 = 6;
@@ -187,8 +186,7 @@ async fn start(store: &Store, maker: &impl Opener, units: u32) -> Result<Run> {
         println!("resuming swap #{}", run.index());
         return Ok(run);
     }
-    let index = store.load::<u32>(NEXT_INDEX)?.unwrap_or(0);
-    store.save(NEXT_INDEX, &(index + 1))?;
+    let index = store.reserve_swap_index()?;
     let run = Run {
         progress: Progress::Quoted {
             quoted: maker.quote(index, units).await?,

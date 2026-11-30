@@ -143,6 +143,20 @@ pub struct Signed {
 }
 
 impl Signed {
+    /// Read a journaled transaction only if all bytes belong to this chain's envelope.
+    pub fn from_raw(raw: Bytes, chain_id: u64) -> Option<Self> {
+        let mut input = raw.as_ref();
+        let envelope = TxEnvelope::decode_2718(&mut input).ok()?;
+        if !input.is_empty() || envelope.chain_id() != Some(chain_id) {
+            return None;
+        }
+        Some(Self {
+            hash: *envelope.tx_hash(),
+            nonce: envelope.nonce(),
+            raw,
+        })
+    }
+
     pub fn call(&self) -> Option<(Address, u128, Bytes)> {
         let envelope = TxEnvelope::decode_2718(&mut self.raw.as_ref()).ok()?;
         Some((

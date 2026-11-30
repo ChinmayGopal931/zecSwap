@@ -1,3 +1,5 @@
+mod direct;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,11 +20,10 @@ use zecswap_client::{MakerApi, RelayerApi};
 
 const SWAP: &str = "reverse-swap.json";
 const RUN: &str = "reverse-run.json";
-const NEXT_INDEX: &str = "next-swap-index.json";
 const POLL: Duration = Duration::from_secs(20);
 
 #[derive(Parser)]
-#[command(about = "Reverse (Railgun tUSD to shielded TAZ) companion to zecswap-cli; testnet only")]
+#[command(about = "Swap Sepolia tUSD from a public account or Railgun for shielded TAZ")]
 struct Cli {
     #[arg(long, env = "ZECSWAP_CLI_DIR")]
     data_dir: PathBuf,
@@ -45,6 +46,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Fund a reverse swap directly from the Sepolia account in USER_PRIVATE_KEY.
+    FundFromWallet {
+        /// tUSD base units (5,000,000 = 5 tUSD).
+        #[arg(long)]
+        units: u32,
+    },
     /// Quotes, accepts, imports the joint account and writes the calls the Railgun proof must bind.
     Prepare {
         #[arg(long)]
@@ -75,6 +82,8 @@ struct Call {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Run {
+    #[serde(default)]
+    direct: Option<direct::WalletFunding>,
     units: u32,
     joint_account: Option<AccountUuid>,
     calls: Option<Vec<Call>>,
@@ -121,6 +130,15 @@ async fn main() -> Result<()> {
         cli.data_dir.join("seed").exists(),
         "no wallet in the data dir; run zecswap-cli init"
     );
+    // Serialize reverse commands that update the same wallet journal.
+    let _lock = if matches!(cli.command, Command::Status) {
+        None
+    } else {
+        let lock = std::fs::File::create(cli.data_dir.join("reverse.lock"))?;
+        lock.try_lock()
+            .context("another reverse command is using this wallet")?;
+        Some(lock)
+    };
     let mut ctx = Session {
         network,
         store: Store::new(&cli.data_dir),
@@ -131,6 +149,7 @@ async fn main() -> Result<()> {
         prover: Arc::new(Prover::default()),
     };
     match &cli.command {
+        Command::FundFromWallet { units } => direct::fund(&cli, &mut ctx, *units).await,
         Command::Prepare {
             units,
             max_funding_fee,
@@ -180,35 +199,11 @@ async fn prepare(
         run.funding.is_none(),
         "a funding transaction is already saved; run submit or settle"
     );
-    let mut swap = match ctx.store.load::<ReverseSwap>(SWAP)? {
-        Some(swap) => {
-            println!("resuming reverse swap #{}", swap.index);
-            swap
-        }
-        None => {
-            let index = ctx.store.load::<u32>(NEXT_INDEX)?.unwrap_or(0);
-            ctx.store.save(NEXT_INDEX, &(index + 1))?;
-            let swap = user.quote(index, units).await?;
-            ctx.store.save(SWAP, &swap)?;
-            swap
-        }
-    };
-    run.units = units;
     ensure!(
-        swap.quote.terms.maker == funding.maker,
-        "funding terms name another maker"
+        run.direct.is_none(),
+        "this swap is funded from a public wallet"
     );
-    if swap.ticket.is_none() {
-        user.accept(&mut swap).await?;
-        ctx.store.save(SWAP, &swap)?;
-    }
-    if run.joint_account.is_none() {
-        let account = user
-            .watch_deposit(&swap, &mut ctx.wallet, &mut ctx.client)
-            .await?;
-        run.joint_account = Some(account);
-        ctx.store.save(RUN, &run)?;
-    }
+    let swap = prepare_swap(ctx, &user, units, funding.maker, &mut run).await?;
     let [approve, open] = user.funding_calls(&swap).await?;
     let calls = vec![
         Call {
@@ -255,8 +250,61 @@ async fn prepare(
     Ok(())
 }
 
+async fn prepare_swap(
+    ctx: &mut Session,
+    user: &ReverseUser,
+    units: u32,
+    maker: Address,
+    run: &mut Run,
+) -> Result<ReverseSwap> {
+    let mut swap = match ctx.store.load::<ReverseSwap>(SWAP)? {
+        Some(swap) => {
+            println!("resuming reverse swap #{}", swap.index);
+            swap
+        }
+        None => {
+            let index = ctx.store.reserve_swap_index()?;
+            let swap = user.quote(index, units).await?;
+            ctx.store.save(SWAP, &swap)?;
+            swap
+        }
+    };
+    ensure!(
+        run.units == 0 || run.units == units,
+        "a saved swap requested {} units",
+        run.units
+    );
+    run.units = units;
+    ensure!(
+        swap.quote.terms.maker == maker,
+        "funding terms name another maker"
+    );
+    if run.direct.is_some() {
+        ensure!(
+            swap.quote.terms.amount == u128::from(units),
+            "the quote amount differs from the requested tUSD amount"
+        );
+    }
+    if swap.ticket.is_none() {
+        user.accept(&mut swap).await?;
+        ctx.store.save(SWAP, &swap)?;
+    }
+    if run.joint_account.is_none() {
+        let account = user
+            .watch_deposit(&swap, &mut ctx.wallet, &mut ctx.client)
+            .await?;
+        run.joint_account = Some(account);
+        ctx.store.save(RUN, run)?;
+    }
+    Ok(swap)
+}
+
 async fn submit(cli: &Cli, ctx: &mut Session, path: &PathBuf) -> Result<()> {
     let (swap, mut run) = load(ctx)?;
+    ensure!(
+        run.direct.is_none(),
+        "this swap is funded from a public wallet"
+    );
     let prepared: Call = serde_json::from_slice(&std::fs::read(path)?)?;
     ensure!(
         Some(prepared.to) == run.relay_adapt,

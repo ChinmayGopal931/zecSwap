@@ -67,6 +67,21 @@ impl Store {
         Ok(seed)
     }
 
+    /// Both swap directions derive keys from this counter in the same wallet.
+    pub fn reserve_swap_index(&self) -> Result<u32> {
+        let lock = fs::File::create(self.dir.join("swap-index.lock"))?;
+        lock.lock()?;
+        let name = "next-swap-index.json";
+        let index = self.load::<u32>(name)?.unwrap_or(0);
+        self.save(
+            name,
+            &index
+                .checked_add(1)
+                .context("wallet swap index exhausted")?,
+        )?;
+        Ok(index)
+    }
+
     pub fn seed(&self) -> Result<Vec<u8>> {
         let hex = fs::read_to_string(self.dir.join("seed")).context("no wallet yet; run `init`")?;
         Ok(hex::decode(hex.trim())?)

@@ -67,6 +67,10 @@ impl ReverseUser {
         }
     }
 
+    pub fn refund_address(&self) -> String {
+        self.railgun.address()
+    }
+
     pub async fn quote(&self, index: u32, units: u32) -> Result<ReverseSwap> {
         let (chain_id, railgun) = (
             self.settlement.chain_id().await?,

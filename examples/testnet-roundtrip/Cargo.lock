@@ -5862,12 +5862,14 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "zcash_address",
  "zecswap-api",
  "zecswap-chain",
  "zecswap-cli",
  "zecswap-client",
+ "zecswap-core",
 ]
 
 [[package]]

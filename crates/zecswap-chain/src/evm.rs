@@ -143,6 +143,7 @@ sol! {
     #[sol(rpc)]
     interface IErc20 {
         event Transfer(address indexed from, address indexed to, uint256 value);
+        function allowance(address owner, address spender) external view returns (uint256);
         function approve(address spender, uint256 amount) external returns (bool);
         function transfer(address to, uint256 amount) external returns (bool);
         function balanceOf(address owner) external view returns (uint256);
@@ -1321,6 +1322,39 @@ impl Settlement {
         self.submit(self.contract.deposit(token, U256::from(amount)))
             .await?;
         Ok(())
+    }
+
+    pub async fn token_allowance(&self, token: Address, owner: Address) -> Result<U256, Error> {
+        IErc20::new(token, self.provider.clone())
+            .allowance(owner, self.contract())
+            .call()
+            .await
+            .map_err(Error::contract)
+    }
+
+    /// Prepare a zero-value wallet call for the caller to journal before broadcasting it.
+    pub async fn sign_account_call(&self, to: Address, data: Vec<u8>) -> Result<Signed, Error> {
+        let account = self
+            .account
+            .ok_or_else(|| Error::Config("a signer is required".into()))?;
+        let tx = TransactionRequest::default()
+            .with_from(account)
+            .with_to(to)
+            .with_input(data);
+        let estimate = self
+            .provider
+            .estimate_gas(tx.clone())
+            .await
+            .map_err(unsimulated)?;
+        let tx = tx
+            .with_chain_id(self.chain_id().await?)
+            .with_gas_limit(estimate.saturating_add(estimate / 5));
+        let price = fees(&self.provider).await?;
+        self.sign_next(
+            priced(&tx, price.max_fee_per_gas, price.max_priority_fee_per_gas),
+            0,
+        )
+        .await
     }
 
     pub async fn token_balance(&self, token: Address, owner: Address) -> Result<u128, Error> {
