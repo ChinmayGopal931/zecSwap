@@ -7,7 +7,6 @@
   </a>
 </p>
 
-<h1 align="center">ZecSwap</h1>
 
 Swap shielded ZEC for USDC on Ethereum, and back, without trusting the other side. Your ZEC never
 leaves Zcash's shielded pool, your USDC lands in your private [Railgun](https://railgun.org)
