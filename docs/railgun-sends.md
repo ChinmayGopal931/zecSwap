@@ -49,7 +49,7 @@ relayer does not; don't fall back to a phone-funded transaction.
 | `feePerUnitGas` | Where the relayer prices gas, the rate its fee is held to: base units of `token` per 10^18 wei of gas cost, its margin included (decimal string), as Railgun's public broadcasters quote it. Absent while the relayer can't price gas, or where it prices none: then the fee is `fee` alone. |
 | `feeExpiresAt` | With `feePerUnitGas`: until when (Unix seconds) a proof whose fee was worked out at this rate is held to it rather than a later one. Ten minutes from the terms. |
 | `maxGasLimit` | The most gas the relayer pays for one send. |
-| `maxGasPriceWei` | The highest gas price the relayer pays (decimal string), so the highest `overallBatchMinGasPrice` a proof may set. |
+| `maxGasPriceWei` | The highest gas price the relayer pays (decimal string), so the highest `overallBatchMinGasPrice` a proof may set. A proof may also set no more than twice the network's gas price when the relayer sends it. |
 | `maxCalldataBytes` | The largest calldata it takes. |
 
 The top-level `fee` is the swap payout fee and does not apply here.
@@ -69,8 +69,10 @@ With `@railgun-community/wallet` 11.1.0 (engine 9.8.0), `TXIDVersion.V2_Poseidon
   `crates/zecswap-railgun/engine/send.cjs` (`priced`) does exactly this.
 - `broadcasterFeeERC20AmountRecipient = { tokenAddress: token, amount: <that fee>,
   recipientAddress: railgunAddress }`. The SDK makes it the first output of the first transaction.
-- `overallBatchMinGasPrice` no higher than `maxGasPriceWei`; the network's gas price when proving
-  is a good choice. The relayer pays the higher of the network's price and this one.
+- `overallBatchMinGasPrice`: the network's gas price when proving, and no higher than
+  `maxGasPriceWei`. The relayer pays the higher of the network's price and this one, and refuses
+  a proof whose minimum is over twice the network's price when it sends: Railgun makes the relayer
+  pay at least that minimum, also when the send reverts and pays it no fee.
 - `populateProved*` takes gas details it only copies into the populated transaction; the relayer
   ignores them. Use `getEVMGasTypeForTransaction(network, false)` (Type 1 on Ethereum) with
   `gasPrice = overallBatchMinGasPrice`.
@@ -131,6 +133,8 @@ The `rejected` reasons, in the `error` field, for the wallet's logs:
 - `a proof's minimum gas price is above the relayer's cap`, `the transaction does not pay the
   relayer's fee` (below `fee`, or, where it prices gas, below what the gas costs at the honored
   rate: fetch the terms again and prove again)
+- `a proof's minimum gas price is over twice the network's` (gas fell since proving: prove again
+  at the network's price now)
 - `the network's gas price is above the relayer's cap`, `the transaction needs more gas than the
   relayer's cap`, `the relayer is low on ETH`, `the transaction fails in simulation`
 

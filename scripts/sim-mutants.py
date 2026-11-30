@@ -761,6 +761,9 @@ MUTANTS = {
     "sent-over-the-gas-cap": (GUARD, [
         (RAILGUN, '            gas_price <= policy.max_gas_price_wei,\n', '            true,\n'),
     ]),
+    "sent-over-twice-the-network": (GUARD, [
+        (RAILGUN, 'transact.min_gas_price <= network.saturating_mul(PROOF_GAS_PRICE_MULTIPLE),', 'true,'),
+    ]),
     "sent-uncovered": (GUARD, [
         (RAILGUN, '            covers(estimate, gas_price),\n', '            true,\n'),
     ]),
@@ -814,6 +817,9 @@ MUTANTS = {
     ]),
     "funding-any-minimum-gas": (GUARD, [
         (FUNDING, 'action.minGasLimit <= U256::from(self.max_gas_limit),', 'true,'),
+    ]),
+    "funding-over-twice-the-network": (GUARD, [
+        (FUNDING, 'request.min_gas_price <= gas_price(&network).saturating_mul(PROOF_GAS_PRICE_MULTIPLE),', 'true,'),
     ]),
     "funding-any-call-count": (GUARD, [
         (FUNDING, 'action.calls.len() == 4,', 'true,'),

@@ -6,10 +6,13 @@ use alloy::sol_types::{SolCall, SolValue};
 use zecswap_core::{Domain, ReverseOpen, signer};
 
 use super::canonical::{self, Malformed, Shape};
-use super::railgun::{IRelayAdapt, MAX_CALLDATA_BYTES, MAX_TRANSACTIONS, TRANSACTION, erc20};
+use super::railgun::{
+    IRelayAdapt, MAX_CALLDATA_BYTES, MAX_TRANSACTIONS, OVERPRICED, PROOF_GAS_PRICE_MULTIPLE,
+    TRANSACTION, erc20,
+};
 use super::{
-    Address, B256, Eip1559Estimation, IErc20, IZecSwap, Settlement, U256, reverse_swap_id,
-    share_from_words,
+    Address, B256, EIP1559_BASE_FEE_MULTIPLIER, Eip1559Estimation, IErc20, IZecSwap, Settlement,
+    U256, reverse_swap_id, share_from_words,
 };
 use crate::Error;
 
@@ -308,12 +311,14 @@ impl Settlement {
             self.now().await? < terms.deadline,
             "funding deadline passed",
         )?;
-        let fees = funding_fees(
-            super::fees(&self.provider)
-                .await
-                .map_err(|_| Error::Contract("funding gas price unavailable".into()))?,
-            request.min_gas_price,
-        );
+        let network = super::fees(&self.provider)
+            .await
+            .map_err(|_| Error::Contract("funding gas price unavailable".into()))?;
+        require(
+            request.min_gas_price <= gas_price(&network).saturating_mul(PROOF_GAS_PRICE_MULTIPLE),
+            OVERPRICED,
+        )?;
+        let fees = funding_fees(network, request.min_gas_price);
         require(
             fees.max_fee_per_gas <= policy.max_gas_price_wei,
             "network gas price exceeds sponsorship limit",
@@ -357,6 +362,11 @@ fn inner<C: SolCall>(call: &IRelayAdapt::Call, args: &[Shape], invalid: &'static
             Malformed::Noncanonical | Malformed::TooLong => "noncanonical funding call",
         })
     })
+}
+
+fn gas_price(fees: &Eip1559Estimation) -> u128 {
+    let tip = fees.max_priority_fee_per_gas;
+    (fees.max_fee_per_gas - tip) / EIP1559_BASE_FEE_MULTIPLIER + tip
 }
 
 fn funding_fees(fees: Eip1559Estimation, min_gas_price: u128) -> Eip1559Estimation {
