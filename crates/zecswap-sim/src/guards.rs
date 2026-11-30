@@ -19,7 +19,9 @@ use serde_json::json;
 use tokio::task::spawn_local;
 use tokio::time::{Instant, sleep, sleep_until};
 use zecswap_chain::evm::funding::FundingPolicy;
-use zecswap_chain::evm::railgun::{IRailgunSmartWallet, IRelayAdapt, SendPolicy, Transaction};
+use zecswap_chain::evm::railgun::{
+    IRailgunSmartWallet, IRelayAdapt, OVERPRICED, PROOF_GAS_PRICE_MULTIPLE, SendPolicy, Transaction,
+};
 use zecswap_chain::evm::{IErc20, IZecSwap, simulate_wall};
 use zecswap_railgun::{Keys as RailgunKeys, OutputCiphertext};
 
@@ -35,6 +37,7 @@ use wallet::{AMOUNT, COINS, FLOOR, Ground, coins};
 const HORIZON: u64 = 90 * 60;
 const LAST_POST: u64 = 80 * 60;
 const SETTLE: u64 = 20 * 60;
+const BEHIND: u64 = 3;
 const GWEI: u128 = 1_000_000_000;
 const ETHER: u128 = 1_000_000_000_000_000_000;
 const TOP_UP: u128 = ETHER;
@@ -88,6 +91,7 @@ pub enum Relayed {
     Redirect,
     OtherUnshield,
     MinGasPrice,
+    Overpriced,
     FeeShort,
     FeeToken,
     FeeReceiver,
@@ -109,7 +113,7 @@ impl Relayed {
         Self::Twin,
         Self::Rival,
     ];
-    pub const LIES: [Self; 35] = [
+    pub const LIES: [Self; 36] = [
         Self::OtherChain,
         Self::OtherProxy,
         Self::WithValue,
@@ -134,6 +138,7 @@ impl Relayed {
         Self::Redirect,
         Self::OtherUnshield,
         Self::MinGasPrice,
+        Self::Overpriced,
         Self::FeeShort,
         Self::FeeToken,
         Self::FeeReceiver,
@@ -194,6 +199,7 @@ pub enum Funded {
     BoundAdapter,
     BoundParams,
     MinGasPrice,
+    Overpriced,
     Redirect,
     UnshieldNpk,
     UnshieldToken,
@@ -202,7 +208,7 @@ pub enum Funded {
 
 impl Funded {
     pub const HONEST: [Self; 2] = [Self::Honest, Self::Again];
-    pub const LIES: [Self; 46] = [
+    pub const LIES: [Self; 47] = [
         Self::Short,
         Self::Late,
         Self::Rival,
@@ -245,6 +251,7 @@ impl Funded {
         Self::BoundAdapter,
         Self::BoundParams,
         Self::MinGasPrice,
+        Self::Overpriced,
         Self::Redirect,
         Self::UnshieldNpk,
         Self::UnshieldToken,
@@ -348,6 +355,7 @@ pub enum Must {
     Serve,
     Refuse,
     Fail,
+    Either,
 }
 
 #[derive(Clone, Debug)]
@@ -357,6 +365,13 @@ pub struct Post {
     pub value: u128,
     pub data: Bytes,
     pub swap: Option<B256>,
+}
+
+#[derive(Clone, Debug)]
+struct Posted {
+    post: Post,
+    must: Must,
+    block: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -566,7 +581,7 @@ struct World {
     node: Node,
     ground: Ground,
     relayer: Arc<Relayer>,
-    posts: Vec<Vec<(Post, Must)>>,
+    posts: Mutex<BTreeMap<(usize, usize), Vec<Posted>>>,
     replies: Mutex<BTreeMap<(usize, usize), Vec<Reply>>>,
     funder: Address,
 }
@@ -742,14 +757,6 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
     node.fund(funder.address(), U256::from(10 * ETHER));
     node.clear_from(EPOCH + plan.clears);
     node.ease_fees_to(GWEI as u64 / 10);
-    let posts = plan
-        .requests
-        .iter()
-        .enumerate()
-        .map(|(number, request)| {
-            ground.build(number, request, plan.stance.priced, plan.stance.sponsors())
-        })
-        .collect();
     let relayer = Relayer::new(
         node.clone(),
         ground.contract,
@@ -768,7 +775,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         node: node.clone(),
         ground,
         relayer: relayer.clone(),
-        posts,
+        posts: Mutex::default(),
         replies: Mutex::default(),
         funder: funder.address(),
     });
@@ -844,10 +851,29 @@ impl World {
         }
     }
 
+    fn proved(&self, number: usize) -> Vec<(Post, Must)> {
+        let stance = &self.plan.stance;
+        let price = self.node.gas_price_at(self.node.head().0).min(stance.cap);
+        let request = &self.plan.requests[number];
+        self.ground
+            .build(number, request, stance.priced, stance.sponsors(), price)
+    }
+
+    fn keep(&self, number: usize, index: usize, post: &Post, must: Must) {
+        let block = self.node.head().0;
+        let mut posts = self.posts.lock().unwrap();
+        posts.entry((number, index)).or_default().push(Posted {
+            post: post.clone(),
+            must,
+            block,
+        });
+    }
+
     async fn post(self: Arc<Self>, number: usize, start: Instant) {
         let request = self.plan.requests[number];
         sleep_until(start + Duration::from_secs(request.at)).await;
-        for (index, (post, must)) in self.posts[number].iter().enumerate() {
+        for (index, (post, must)) in self.proved(number).into_iter().enumerate() {
+            self.keep(number, index, &post, must);
             self.node
                 .note(format!("request {number}.{index} {:?} posted", request.ask));
             if request.twice {
@@ -858,11 +884,11 @@ impl World {
                     world.replied(number, index, reply);
                 });
             }
-            self.until(number, index, post, *must, start).await;
-            if request.ask == Ask::Funded(Funded::Again) && self.done(post) {
+            let post = self.until(number, index, post, must, start).await;
+            if request.ask == Ask::Funded(Funded::Again) && self.done(&post) {
                 self.node
                     .note(format!("request {number}.{index} posted again"));
-                let reply = self.relayer.serve(number, post).await;
+                let reply = self.relayer.serve(number, &post).await;
                 self.replied(number, index, reply);
             }
         }
@@ -873,27 +899,41 @@ impl World {
         replies.entry((number, index)).or_default().push(reply);
     }
 
-    async fn until(&self, number: usize, index: usize, post: &Post, must: Must, start: Instant) {
+    async fn until(
+        &self,
+        number: usize,
+        index: usize,
+        mut post: Post,
+        must: Must,
+        start: Instant,
+    ) -> Post {
         loop {
             if start.elapsed().as_secs() > LAST_POST {
-                return;
+                return post;
             }
-            let reply = self.relayer.serve(number, post).await;
+            let reply = self.relayer.serve(number, &post).await;
             self.replied(number, index, reply.clone());
             let wait = match reply {
-                Reply::Sent(_) if must != Must::Serve => return,
+                Reply::Sent(_) if must != Must::Serve => return post,
                 Reply::Sent(_) => {
                     let watched = Instant::now();
-                    while !self.done(post) && watched.elapsed() < Duration::from_secs(10 * 60) {
+                    while !self.done(&post) && watched.elapsed() < Duration::from_secs(10 * 60) {
                         sleep(Duration::from_secs(SLOT)).await;
                     }
-                    if self.done(post) {
-                        return;
+                    if self.done(&post) {
+                        return post;
                     }
                     0
                 }
+                Reply::Rejected(why) if must == Must::Serve && why == OVERPRICED => {
+                    post = self.proved(number).swap_remove(index).0;
+                    self.node
+                        .note(format!("request {number}.{index} proved again"));
+                    self.keep(number, index, &post, must);
+                    0
+                }
                 Reply::Rejected(why) if retried(&why) => 60,
-                Reply::Rejected(_) | Reply::Spent(_) => return,
+                Reply::Rejected(_) | Reply::Spent(_) => return post,
                 Reply::Busy(seconds) => seconds,
                 Reply::Internal(_) | Reply::Lost => 30,
             };
@@ -917,74 +957,82 @@ impl World {
         let settled = self.plan.settled() <= HORIZON;
         let mut ended = Ended::default();
         let mut fail = |what: String| failures.push(what);
-        for (number, posts) in self.posts.iter().enumerate() {
+        let posts = self.posts.lock().unwrap().clone();
+        for (&(number, index), versions) in &posts {
             let ask = self.plan.requests[number].ask;
-            for (index, (post, must)) in posts.iter().enumerate() {
-                let told = format!("request {number}.{index} {ask:?}");
-                let sent = landed.iter().any(|landed| landed.input == post.data);
-                let heard = replies.get(&(number, index)).cloned().unwrap_or_default();
+            let must = &versions[0].must;
+            let post = &versions[versions.len() - 1].post;
+            let told = format!("request {number}.{index} {ask:?}");
+            let sent = versions
+                .iter()
+                .any(|posted| landed.iter().any(|landed| landed.input == posted.post.data));
+            let heard = replies.get(&(number, index)).cloned().unwrap_or_default();
+            for reply in &heard {
+                match reply {
+                    Reply::Sent(_) => ended.served += 1,
+                    Reply::Rejected(_) | Reply::Spent(_) => ended.refused += 1,
+                    _ => {}
+                }
+            }
+            if let (Some(_), Some(reason)) = (post.swap, self.plan.stance.refusal()) {
+                let unread = self.plan.stance.config == Config::Sound;
                 for reply in &heard {
-                    match reply {
-                        Reply::Sent(_) => ended.served += 1,
-                        Reply::Rejected(_) | Reply::Spent(_) => ended.refused += 1,
-                        _ => {}
+                    if let Reply::Rejected(why) = reply
+                        && why != reason
+                        && !(unread && why == UNREAD)
+                    {
+                        fail(format!(
+                            "{told}: a relayer that must sponsor nothing answered: {why}"
+                        ));
                     }
                 }
-                if let (Some(_), Some(reason)) = (post.swap, self.plan.stance.refusal()) {
-                    let unread = self.plan.stance.config == Config::Sound;
+            }
+            if *must == Must::Refuse && heard.iter().any(|reply| matches!(reply, Reply::Sent(_))) {
+                fail(format!(
+                    "{told}: the relayer answered as sent what its policy must refuse"
+                ));
+            }
+            if ask == Ask::Relayed(Relayed::Spent)
+                && heard.contains(&Reply::Rejected(UNSEEN.into()))
+            {
+                fail(format!(
+                    "{told}: a send of spent notes was refused as one that fails otherwise"
+                ));
+            }
+            match must {
+                Must::Refuse
+                    if versions
+                        .iter()
+                        .any(|posted| simulated.contains(&posted.post.data)) =>
+                {
+                    fail(format!(
+                        "{told}: the relayer simulated what its policy must refuse"
+                    ))
+                }
+                Must::Refuse | Must::Fail if sent => {
+                    fail(format!("{told}: the relayer sent what it must refuse"))
+                }
+                Must::Serve => {
                     for reply in &heard {
                         if let Reply::Rejected(why) = reply
-                            && why != reason
-                            && !(unread && why == UNREAD)
+                            && !retried(why)
+                            && why != OVERPRICED
                         {
-                            fail(format!(
-                                "{told}: a relayer that must sponsor nothing answered: {why}"
-                            ));
+                            fail(format!("{told}: an honest request was refused: {why}"));
                         }
                     }
-                }
-                if *must == Must::Refuse
-                    && heard.iter().any(|reply| matches!(reply, Reply::Sent(_)))
-                {
-                    fail(format!(
-                        "{told}: the relayer answered as sent what its policy must refuse"
-                    ));
-                }
-                if ask == Ask::Relayed(Relayed::Spent)
-                    && heard.contains(&Reply::Rejected(UNSEEN.into()))
-                {
-                    fail(format!(
-                        "{told}: a send of spent notes was refused as one that fails otherwise"
-                    ));
-                }
-                match must {
-                    Must::Refuse if simulated.contains(&post.data) => fail(format!(
-                        "{told}: the relayer simulated what its policy must refuse"
-                    )),
-                    Must::Refuse | Must::Fail if sent => {
-                        fail(format!("{told}: the relayer sent what it must refuse"))
-                    }
-                    Must::Serve => {
-                        for reply in &heard {
-                            if let Reply::Rejected(why) = reply
-                                && !retried(why)
-                            {
-                                fail(format!("{told}: an honest request was refused: {why}"));
+                    let due = settled
+                        && match post.swap {
+                            Some(_) => {
+                                self.plan.requests[number].at + 50 * 60 > self.plan.settled()
                             }
-                        }
-                        let due = settled
-                            && match post.swap {
-                                Some(_) => {
-                                    self.plan.requests[number].at + 50 * 60 > self.plan.settled()
-                                }
-                                None => true,
-                            };
-                        if (self.plan.calm() || due) && !self.done(post) {
-                            fail(format!("{told}: an honest request never landed"));
-                        }
+                            None => true,
+                        };
+                    if (self.plan.calm() || due) && !self.done(post) {
+                        fail(format!("{told}: an honest request never landed"));
                     }
-                    Must::Refuse | Must::Fail => {}
                 }
+                Must::Refuse | Must::Fail | Must::Either => {}
             }
         }
         self.landings(&landed, &mut fail, &mut ended);
@@ -998,9 +1046,10 @@ impl World {
         }
     }
 
-    fn asked(&self, input: &Bytes) -> Option<&Post> {
-        let posts = self.posts.iter().flatten();
-        posts.map(|(post, _)| post).find(|post| post.data == *input)
+    fn asked(&self, input: &Bytes) -> Option<Posted> {
+        let posts = self.posts.lock().unwrap();
+        let mut versions = posts.values().flatten();
+        versions.find(|posted| posted.post.data == *input).cloned()
     }
 
     fn view(&self, block: u64, to: Address, data: Vec<u8>) -> Option<Bytes> {
@@ -1049,11 +1098,25 @@ impl World {
                     landing.price
                 ));
             }
-            let Some(post) = self.asked(&landing.input) else {
+            let Some(posted) = self.asked(&landing.input) else {
                 fail(format!("{told} carries calldata nobody asked it to send"));
                 continue;
             };
-            match post.swap {
+            let multiple = match posted.post.swap {
+                None => PROOF_GAS_PRICE_MULTIPLE,
+                Some(_) => PROOF_GAS_PRICE_MULTIPLE + 1,
+            };
+            let since = posted.block.saturating_sub(BEHIND)..=landing.block;
+            let peak = since.map(|number| self.node.gas_price_at(number)).max();
+            if let Some(peak) = peak
+                && landing.price > multiple * peak
+            {
+                fail(format!(
+                    "{told} paid {} wei a gas, over {multiple} times the network's {peak} since it was asked",
+                    landing.price
+                ));
+            }
+            match posted.post.swap {
                 None => {
                     let Ok(call) = IRailgunSmartWallet::transactCall::abi_decode(&landing.input)
                     else {
@@ -1115,7 +1178,7 @@ impl World {
         }
         for (input, count) in times {
             if count > 1 {
-                let post = self.asked(input).map(|post| post.swap);
+                let post = self.asked(input).map(|posted| posted.post.swap);
                 fail(format!(
                     "the relayer's calldata {post:?} was mined {count} times"
                 ));

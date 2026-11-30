@@ -42,7 +42,7 @@ ZECSWAP_SIM_SEEDS=0..20000 ZECSWAP_SIM_RUNS=forward,reverse,deposits,guards,zcas
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_RUNS=forward cargo test -p zecswap-sim shrink -- --exact --ignored --nocapture   # a failing seed's plan made as simple as still fails the same way (Testing, Shrinking), kept beside the hunts with the command that replays it; ZECSWAP_SIM_SHRINK=1 has a hunt do so for the first seed of each new way of failing
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_TRACE=1 cargo test -p zecswap-sim story -- --exact --ignored --nocapture   # one seed's plan, verdict and every event (reverse_story for its reverse swap, deposit_story for its deposits, zcash_story for its Zcash wallet, guard_story for its relayer, cli_story for its command-line wallet)
 ZECSWAP_SIM_SEEDS=0..300 cargo test -p zecswap-sim survey -- --exact --ignored --nocapture   # one line a seed: what was planned, how it ended (reverse_survey, deposit_survey, zcash_survey, guard_survey and cli_survey likewise); ZECSWAP_SIM_DIGEST=1 adds a digest of each seed's plan, verdict and whole trace
-scripts/sim-mutants.py 0..150                           # breaks 167 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
+scripts/sim-mutants.py 0..150                           # breaks 169 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
 ZECSWAP_SIM_WORKERS=2 scripts/sim-mutants.py 0..150      # the same lines in the same order, two mutants at once, each in its own copy of the checkout and its target under target/sim-mutants (copy-on-write clones on APFS, which cargo takes as fresh; reflinks or whole copies elsewhere), removed at the end; the workers share CARGO_BUILD_JOBS and ZECSWAP_SIM_THREADS, so each costs a build's and a survey's memory, and on disk only what its builds change (a clone of a 3 GB target costs next to nothing until then); with incremental builds it no longer pays on ten cores, where eight relayer mutants took 231 s on two copies and 267 s on three against 140 s in place
 cargo clippy --workspace --all-targets; cargo fmt --all
 (cd contracts && forge test)                            # FOUNDRY_DISABLE_NIGHTLY_WARNING=1 hides the nightly banner
@@ -188,19 +188,22 @@ No hand-written example tests (Conventions). These stand in for them:
   fixed rate, or not at all) and followed: `transaction_status`, `nonce_taken` twelve deep,
   `nonces`, and `rebroadcast` a minute after no node knows it; a funding is refused while its config
   (`validate_config`) or adapter (`check_funding_adapter`) fails, then validated and sponsored. The
-  seed picks the requests: honest sends (a private send, a withdrawal, a batch of two, one posted
-  after a noncanonical twin, one followed by another proof of its notes), honest fundings (one
-  posted again once open), and every way one can be
+  seed picks the requests, each proved when it is first posted at the network's gas price within
+  the cap, and proved again where the relayer finds that price over twice the network's: honest
+  sends (a private send, a withdrawal, a batch of two, one posted after a noncanonical twin, one
+  followed by another proof of its notes), honest fundings (one posted again once open), and every
+  way one can be
   wrong: another chain, proxy or ETH value, oversized, too many transactions, notes, outputs or
   ciphertexts, a long annotation or memo, each malformation of the calldata (selector, a batch's two
   offsets swapped, padding, trailing or missing bytes, a dirty word), no transactions or notes, bound
   to another chain
-  or an adapter, a redirect, a withdrawal of another token, a minimum gas price over the cap, a fee
+  or an adapter, a redirect, a withdrawal of another token, a minimum gas price over the cap or five times the
+  network's, a fee
   note short, in another token, to another receiver, unreadable, claiming more than it holds, second,
   or under the gas it buys, notes spent before or twice, a forged proof, an unknown root; a funding
   to another adapter, with ETH, malformed, with a call more or less, reordered, failing calls
   allowed,
-  too much minimum gas, ETH in a call, another contract (under a signature for this one), token,
+  too much minimum gas, a minimum gas price five times the network's, ETH in a call, another contract (under a signature for this one), token,
   spender or amount, a short or misdirected fee, another maker, token, user, amount, note,
   deadlines, swap id or signer, invalid shares or a short signature, no dust shield, dust left, kept
   or shielded to nobody, a proof bound to another chain, adapter or action, a redirected unshield
@@ -309,10 +312,12 @@ No hand-written example tests (Conventions). These stand in for them:
   The relayer's checks, at the end, from the chain, the relayer's own accounts and its answers:
   nothing its policy must refuse was simulated or sent by it, or answered as sent or as open
   already, and nothing the chain must refuse was sent; no
-  honest request was refused but for the relayer's own state (its gas cap, its ETH, a failed read),
+  honest request was refused but for the relayer's own state (its gas cap, its ETH, a failed read)
+  or a gas price fallen to under half its proof's minimum,
   and each was mined once the weather and the relayer had settled; each of its transactions carries
-  calldata a wallet posted, in the canonical encoding, mined once, at a gas price within its cap;
-  none
+  calldata a wallet posted, in the canonical encoding, mined once, at a gas price within its cap
+  and within twice the network's highest since that calldata was posted (three times for a
+  funding, whose tip is its proof's minimum on top of the base fee); none
   reverted but where something else spent its notes or opened its escrow first; the fee it counted
   for a send is what its keys read from that send's `Transact` notes in its token; its ETH went only
   on gas and its token rose only by the funding fees it was paid; every funding that landed opened
@@ -422,10 +427,11 @@ No hand-written example tests (Conventions). These stand in for them:
   private one and the queue's never raised, the private one with no send dropped or only at the next
   send, the queue's at once or while it drains, the wallet's on any reorg, and a sink's panic let
   through; the relayer's checks, the refusals of `SendPolicy::decode` and `check` and their caps,
-  `send_transact`'s gas-price cap, `covers` and spent-note look-up, the canonical encoding's
+  `send_transact`'s gas-price cap, its refusal of a proof's minimum over twice the network's,
+  `covers` and spent-note look-up, the canonical encoding's
   offsets, padding, trailing bytes and lengths, `validate_config`, the refusals of
-  `FundingPolicy::validate`, the adapter check, `sponsor_reverse_funding`'s deadline, gas-price cap
-  and both refusals of an escrow already there, and what `transaction_status` and `nonce_taken`
+  `FundingPolicy::validate`, the adapter check, `sponsor_reverse_funding`'s deadline, gas-price cap,
+  its refusal of a proof's minimum over twice the network's, and both refusals of an escrow already there, and what `transaction_status` and `nonce_taken`
   read (eight of the relayer's rules have no mutant: Not simulated yet);
   the command-line wallet, saving the next index, the open fee's payment, the joint account and the
   deposit before what follows, the deposit saved before its broadcast, sending the open fee again,

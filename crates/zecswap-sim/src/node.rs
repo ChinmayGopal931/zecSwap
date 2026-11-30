@@ -494,6 +494,10 @@ impl Inner {
         if let Some(price) = request.gas_price {
             tx.gas_price = price;
         }
+        if let Some(cap) = request.max_fee_per_gas {
+            let tip = request.max_priority_fee_per_gas.unwrap_or(0);
+            tx.gas_price = cap.min(u128::from(block.base_fee) + tip);
+        }
         let block_env = env(block.number, block.timestamp, block.base_fee);
         run(&block.state, self.chain_id, &block_env, tx, true)
             .map(|ran| ran.result)
@@ -1059,6 +1063,11 @@ impl Node {
     pub fn head(&self) -> (u64, u64) {
         let inner = self.0.lock().unwrap();
         (inner.head().number, inner.head().timestamp)
+    }
+
+    pub(crate) fn gas_price_at(&self, number: u64) -> u128 {
+        let inner = self.0.lock().unwrap();
+        u128::from(inner.fees[number as usize] + TIP)
     }
 
     pub fn published(&self) -> Vec<Published> {

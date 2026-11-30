@@ -135,6 +135,9 @@ The phone keeps its Railgun spending keys and generates the proof locally:
    estimate/prove/populate sequence. Here the public submitting wallet belongs to the
    relayer; the phone needs no ETH. This mode must produce `requireSuccess=true`.
    Paid broadcaster mode can allow failed cross-contract calls to continue and is rejected.
+   The proof's minimum gas price may be zero; the relayer pays any it sets as its tip, and
+   refuses one over `maxGasPriceWei` or over twice the network's gas price when it sends (`a
+   proof's minimum gas price is over twice the network's`, nothing sent; prove again).
 3. Include the escrow token in `relayAdaptShieldERC20Recipients`, addressed to the user's
    private wallet. The complete action must contain exactly: approve the exact escrow
    amount, open the signed escrow, `transfer` at least the advertised funding `fee` of the

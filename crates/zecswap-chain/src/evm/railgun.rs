@@ -16,6 +16,8 @@ use crate::Error;
 
 pub const MAX_CALLDATA_BYTES: usize = 64 * 1024;
 pub const MAX_TRANSACTIONS: usize = 16;
+pub const PROOF_GAS_PRICE_MULTIPLE: u128 = 2;
+pub const OVERPRICED: &str = "a proof's minimum gas price is over twice the network's";
 const MAX_NULLIFIERS: usize = 13;
 const MAX_COMMITMENTS: usize = 13;
 const MAX_ANNOTATION_BYTES: usize = 62;
@@ -329,12 +331,16 @@ impl Settlement {
         let Some(account) = self.account else {
             return Err(Error::Config("a read-only connection cannot send".into()).into());
         };
-        let gas_price = self
+        let network = self
             .provider
             .get_gas_price()
             .await
-            .map_err(|_| Error::Contract("the gas price is unavailable".into()))?
-            .max(transact.min_gas_price);
+            .map_err(|_| Error::Contract("the gas price is unavailable".into()))?;
+        require(
+            transact.min_gas_price <= network.saturating_mul(PROOF_GAS_PRICE_MULTIPLE),
+            OVERPRICED,
+        )?;
+        let gas_price = network.max(transact.min_gas_price);
         require(
             gas_price <= policy.max_gas_price_wei,
             "the network's gas price is above the relayer's cap",

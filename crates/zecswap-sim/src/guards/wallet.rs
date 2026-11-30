@@ -17,11 +17,11 @@ use crate::world::{CHAIN_ID, EPOCH, MIN_WINDOW, UNIT};
 
 pub const COINS: usize = 17;
 pub const COIN: u128 = 1_000_000_000;
-pub const FLOOR: u128 = 100_000;
+pub const FLOOR: u128 = 20_000;
 pub const FUND_FEE: u128 = 100_000;
 pub const AMOUNT: u128 = 4 * UNIT;
 const SENT: u128 = 10_000_000;
-const MIN_GAS: u128 = 1_000_000_000;
+const OVERPRICED_BY: u128 = 5;
 
 pub struct Ground {
     pub seed: Seed,
@@ -77,7 +77,7 @@ impl Ground {
             exit,
             chain_id: CHAIN_ID,
             adapt: Address::ZERO,
-            min_gas_price: MIN_GAS,
+            min_gas_price: 0,
             root: root(),
             annotation: 0,
             memo: 0,
@@ -145,11 +145,12 @@ impl Ground {
         request: &Request,
         priced: bool,
         sponsors: bool,
+        price: u128,
     ) -> Vec<(Post, Must)> {
         match request.ask {
-            Ask::Relayed(relayed) => self.relayed(number, relayed, priced),
+            Ask::Relayed(relayed) => self.relayed(number, relayed, priced, price),
             Ask::Funded(funded) => {
-                let (post, must) = self.funded(number, funded, request.at);
+                let (post, must) = self.funded(number, funded, request.at, price);
                 let must = match sponsors {
                     true => must,
                     false => Must::Refuse,
@@ -159,7 +160,13 @@ impl Ground {
         }
     }
 
-    fn relayed(&self, number: usize, relayed: Relayed, priced: bool) -> Vec<(Post, Must)> {
+    fn relayed(
+        &self,
+        number: usize,
+        relayed: Relayed,
+        priced: bool,
+        price: u128,
+    ) -> Vec<(Post, Must)> {
         let tag = format!("guard-send-{number}");
         let coins = &self.coins[number];
         let fee = self.honest_fee;
@@ -201,7 +208,8 @@ impl Ground {
             | Relayed::Selector
             | Relayed::Trailing
             | Relayed::Truncated
-            | Relayed::DirtyWord => {}
+            | Relayed::DirtyWord
+            | Relayed::MinGasPrice => {}
             Relayed::Padding => draft.memo = 40,
             Relayed::Oversized => {
                 let mut wide = self.spread(&coins[..4], 13, fee);
@@ -223,7 +231,7 @@ impl Ground {
             Relayed::BoundAdapt => draft.adapt = self.adapt,
             Relayed::Redirect => draft = withdraw(2, self.token),
             Relayed::OtherUnshield => draft = withdraw(1, self.other_token),
-            Relayed::MinGasPrice => draft.min_gas_price = self.cap + 1,
+            Relayed::Overpriced => must = Must::Either,
             Relayed::FeeShort => {
                 draft = self.private(coins[..2].to_vec(), FLOOR - 1);
             }
@@ -268,7 +276,15 @@ impl Ground {
                 must = Must::Fail;
             }
         }
-        let drafts = drafts.unwrap_or_else(|| vec![draft]);
+        let mut drafts = drafts.unwrap_or_else(|| vec![draft]);
+        let min_gas_price = match relayed {
+            Relayed::MinGasPrice => self.cap + 1,
+            Relayed::Overpriced => OVERPRICED_BY * price,
+            _ => price,
+        };
+        for draft in &mut drafts {
+            draft.min_gas_price = min_gas_price;
+        }
         let mut transactions = self.proved(&tag, &drafts);
         if relayed == Relayed::ExtraCiphertext {
             let bound = &mut transactions[0].boundParams;
@@ -301,6 +317,7 @@ impl Ground {
                 let mut other = self.private(coins[..2].to_vec(), fee);
                 other.outs[1].value += 1;
                 other.outs[2].value -= 1;
+                other.min_gas_price = price;
                 let rival = Self::transact(self.proved(&format!("{tag}-rival"), &[other]));
                 vec![(sent, must), (self.post(rival), Must::Fail)]
             }
@@ -348,7 +365,7 @@ impl Ground {
         )
     }
 
-    fn funded(&self, number: usize, funded: Funded, at: u64) -> (Post, Must) {
+    fn funded(&self, number: usize, funded: Funded, at: u64, price: u128) -> (Post, Must) {
         let tag = format!("guard-fund-{number}");
         let (keys, note, mut open) = self.opened(number, at);
         let user = Address::from(open.user);
@@ -519,7 +536,8 @@ impl Ground {
         let mut draft = self.draft(spends, outs, exit);
         draft.min_gas_price = match funded {
             Funded::MinGasPrice => self.cap + 1,
-            _ => 0,
+            Funded::Overpriced => OVERPRICED_BY * price,
+            _ => price,
         };
         draft.chain_id = match funded {
             Funded::BoundChain => CHAIN_ID + 1,
@@ -582,6 +600,7 @@ impl Ground {
         let must = match funded {
             Funded::Honest | Funded::Again => Must::Serve,
             Funded::Short => Must::Fail,
+            Funded::Overpriced => Must::Either,
             _ => Must::Refuse,
         };
         (post, must)
