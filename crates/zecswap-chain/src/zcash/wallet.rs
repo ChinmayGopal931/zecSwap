@@ -158,7 +158,7 @@ impl Wallet {
             return Ok(account);
         }
         self.check_server(client).await?;
-        let birthday = Self::birthday_at_tip(client).await?;
+        let birthday = Self::birthday_at(client, None).await?;
         let purpose = AccountPurpose::Spending { derivation: None };
         let account =
             self.db
@@ -178,12 +178,7 @@ impl Wallet {
             return Ok(account);
         }
         self.check_server(client).await?;
-        let birthday = if let Some(height) = from_height {
-            let state = lightwalletd::tree_state(client, BlockHeight::from(height)).await?;
-            AccountBirthday::from_treestate(state, None).map_err(Error::wallet)?
-        } else {
-            Self::birthday_at_tip(client).await?
-        };
+        let birthday = Self::birthday_at(client, from_height.map(BlockHeight::from)).await?;
         Ok(self
             .db
             .import_account_ufvk(
@@ -202,8 +197,29 @@ impl Wallet {
         seed: &[u8],
         name: &str,
     ) -> Result<(AccountUuid, UnifiedSpendingKey), Error> {
+        self.add_account(client, seed, name, None).await
+    }
+
+    pub async fn restore_account(
+        &mut self,
+        client: &mut Lightwalletd,
+        seed: &[u8],
+        name: &str,
+        first_block: u32,
+    ) -> Result<(AccountUuid, UnifiedSpendingKey), Error> {
+        let before = BlockHeight::from(first_block.saturating_sub(1));
+        self.add_account(client, seed, name, Some(before)).await
+    }
+
+    async fn add_account(
+        &mut self,
+        client: &mut Lightwalletd,
+        seed: &[u8],
+        name: &str,
+        state_at: Option<BlockHeight>,
+    ) -> Result<(AccountUuid, UnifiedSpendingKey), Error> {
         self.check_server(client).await?;
-        let birthday = Self::birthday_at_tip(client).await?;
+        let birthday = Self::birthday_at(client, state_at).await?;
         Ok(self
             .db
             .create_account(name, &SecretVec::new(seed.to_vec()), &birthday, None)?)
@@ -605,9 +621,15 @@ impl Wallet {
         Ok(self.db.delete_account(account)?)
     }
 
-    async fn birthday_at_tip(client: &mut Lightwalletd) -> Result<AccountBirthday, Error> {
-        let tip = lightwalletd::chain_tip(client).await?;
-        let treestate = lightwalletd::tree_state(client, tip).await?;
+    async fn birthday_at(
+        client: &mut Lightwalletd,
+        height: Option<BlockHeight>,
+    ) -> Result<AccountBirthday, Error> {
+        let height = match height {
+            Some(height) => height,
+            None => lightwalletd::chain_tip(client).await?,
+        };
+        let treestate = lightwalletd::tree_state(client, height).await?;
         AccountBirthday::from_treestate(treestate, None)
             .map_err(|e| Error::Wallet(format!("account birthday: {e:?}")))
     }
