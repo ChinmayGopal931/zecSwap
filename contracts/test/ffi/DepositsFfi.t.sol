@@ -41,13 +41,15 @@ contract DepositsFfiTest is Test {
         bytes32 npk,
         bytes32[3] memory bundle,
         bytes32 shieldKey,
-        uint64 chainId
+        uint64 chainId,
+        bool treasuryRelays
     ) public {
         Deposit memory d;
         d.key = bound(key, 1, SECP256K1_N - 1);
         d.from = vm.addr(d.key);
         d.value = bound(value, 2, 1e15);
         d.fee = uint128(bound(fee, 0, d.value - 1));
+        if (treasuryRelays) relayer = railgun.treasury();
         d.relayer = relayer;
         d.npk = npk;
         d.ciphertext = IRailgun.ShieldCiphertext(bundle, shieldKey);
@@ -69,7 +71,20 @@ contract DepositsFfiTest is Test {
         bytes memory signature = sign(d.key, rustRescueDigest(d));
         vm.prank(relayer);
         deposits.rescue(d.from, npk, d.ciphertext, d.fee, 0, uint64(d.validBefore), signature);
-        assertEq(token.balanceOf(relayer), 2 * uint256(d.fee));
+        checkBalances(d);
+    }
+
+    function checkBalances(Deposit memory d) internal view {
+        uint256 shielded = d.value - d.fee;
+        uint256 shieldFee = shielded * railgun.FEE_BPS() / 10_000;
+        address treasury = railgun.treasury();
+        assertEq(token.balanceOf(address(railgun)), 2 * (shielded - shieldFee));
+        if (d.relayer == treasury) {
+            assertEq(token.balanceOf(treasury), 2 * (uint256(d.fee) + shieldFee));
+        } else {
+            assertEq(token.balanceOf(d.relayer), 2 * uint256(d.fee));
+            assertEq(token.balanceOf(treasury), 2 * shieldFee);
+        }
     }
 
     function rustNonce(Deposit memory d) internal returns (bytes32) {

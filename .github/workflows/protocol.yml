@@ -48,8 +48,16 @@ jobs:
         with:
           version: v1.10.1
           cache: false
-      - run: forge test --root contracts --no-match-path 'test/{fork,ffi}/*'
       - run: cargo build --locked --release -p zecswap-core --example evm_vectors
-      - run: forge test --root contracts --match-path 'test/ffi/*'
-        env:
-          FOUNDRY_PROFILE: ffi
+      - name: Run the contract invariants and Rust/Solidity comparisons
+        run: |
+          check_contracts() {
+            local log="$RUNNER_TEMP/contract-tests.log"
+            if ! forge test --color never --root contracts "$@" > "$log" 2>&1; then
+              grep -E '^Ran [0-9]+ tests? for |^Suite result: FAILED' "$log" || true
+              return 1
+            fi
+            grep -E '^Ran [0-9]+ test suites? in .*: [1-9][0-9]* tests? passed, 0 failed, 0 skipped ' "$log"
+          }
+          check_contracts --no-match-path 'test/{fork,ffi}/*'
+          FOUNDRY_PROFILE=ffi check_contracts --match-path 'test/ffi/*'
