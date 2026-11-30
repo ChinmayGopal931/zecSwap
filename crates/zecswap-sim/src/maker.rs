@@ -16,7 +16,7 @@ use zecswap_core::{
 use crate::net::{Answer, Answering, Asked, Served};
 use crate::seed::Seed;
 use crate::world::{CHAIN_ID, Chain, LATE_WINDOW, MIN_WINDOW, UNIT, UNIT_ZAT, wall};
-use crate::zcash::{PaymentId, Sees, Zcash};
+use crate::zcash::{PaymentId, Pays, Sees};
 
 pub const QUOTE_LIFE: u64 = 10 * 60;
 pub const TO_T0: u64 = 45 * 60;
@@ -510,7 +510,7 @@ pub struct ReverseMaker {
     seed: Seed,
     pub mood: ReverseMood,
     chain: Chain,
-    zcash: Zcash,
+    zcash: Arc<dyn Pays>,
     settlement: Settlement,
     address: Address,
     root: [u8; 32],
@@ -526,7 +526,7 @@ impl ReverseMaker {
         seed: Seed,
         mood: ReverseMood,
         chain: Chain,
-        zcash: Zcash,
+        zcash: Arc<dyn Pays>,
         mut settlement: Settlement,
     ) -> Arc<Self> {
         settlement.reveal_with_margin(match mood.keeps_its_margin() {
@@ -683,8 +683,9 @@ impl ReverseMaker {
             &acceptance.user_share,
             &acceptance.viewing_keys,
         )
-        .map_err(rejected)?
-        .unified_address(NetworkType::Test);
+        .map_err(rejected)?;
+        self.zcash.watch(&joint);
+        let joint = joint.unified_address(NetworkType::Test);
         let id = reverse_swap_id(quote.user, &quote.terms.maker_share);
         let accepted = Accepted {
             swap_id: match self.mood {

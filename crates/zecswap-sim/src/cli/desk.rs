@@ -17,6 +17,7 @@ use crate::panics::{Killed, Unsent};
 pub const STATE: &str = "swap.json";
 pub const NEXT_INDEX: &str = "next-swap-index.json";
 pub const PENDING: &str = "deposit.json";
+pub const REVERSE: &str = "reverse.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -32,6 +33,32 @@ pub enum Step {
     SweepOut,
     Pending,
     Unpending,
+    Reverse(Leg),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Leg {
+    Quote,
+    Accept,
+    Joint,
+    Ready,
+    Refund,
+    Receive,
+    ReceiveOut,
+    Finish,
+}
+
+impl Leg {
+    pub const ALL: [Self; 8] = [
+        Self::Quote,
+        Self::Accept,
+        Self::Joint,
+        Self::Ready,
+        Self::Refund,
+        Self::Receive,
+        Self::ReceiveOut,
+        Self::Finish,
+    ];
 }
 
 impl Step {
@@ -94,6 +121,59 @@ pub struct Desk {
     pub met: RefCell<Vec<Met>>,
     pub kept: RefCell<Vec<Kept>>,
     pub pending: RefCell<Vec<(u64, Pending)>>,
+    pub reversed: RefCell<Vec<Reversed>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverseQuote {
+    pub ready_deadline: u64,
+    pub refund_after: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReverseSwap {
+    pub index: u32,
+    pub quote: ReverseQuote,
+    pub swap_id: B256,
+    pub ready_signed_until: Option<u64>,
+    pub refunding: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Reverse {
+    pub swap: ReverseSwap,
+    pub accepted: bool,
+    pub joint_account: Option<IgnoredAny>,
+    pub refund_wanted: bool,
+    pub receive: Option<[u8; 32]>,
+    pub finished: bool,
+}
+
+impl Reverse {
+    fn leg(&self) -> Leg {
+        match self {
+            Self { finished: true, .. } => Leg::Finish,
+            Self {
+                receive: Some(_), ..
+            } => Leg::Receive,
+            Self { swap, .. } if swap.refunding => Leg::Refund,
+            Self { swap, .. } if swap.ready_signed_until.is_some() => Leg::Ready,
+            Self {
+                joint_account: Some(_),
+                ..
+            } => Leg::Joint,
+            Self { accepted: true, .. } => Leg::Accept,
+            _ => Leg::Quote,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Reversed {
+    pub wall: u64,
+    pub at: u64,
+    pub reverse: Reverse,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -196,6 +276,7 @@ fn step_of(run: &Run) -> Step {
 enum Kind {
     Run(Run),
     Pending(Pending),
+    Reverse(Reverse),
     Nothing,
 }
 
@@ -211,6 +292,10 @@ impl Desk {
             Touch::Saving(name, bytes) => {
                 let value: Option<Run> = serde_json::from_slice(bytes).ok();
                 match *name {
+                    REVERSE => {
+                        let value: Reverse = serde_json::from_slice(bytes).ok()?;
+                        Some((tear(Step::Reverse(value.leg()), false), Kind::Nothing))
+                    }
                     STATE => Some((tear(step_of(&value?), false), Kind::Nothing)),
                     NEXT_INDEX => Some((tear(Step::Index, false), Kind::Nothing)),
                     PENDING => Some((tear(Step::Pending, false), Kind::Nothing)),
@@ -218,6 +303,11 @@ impl Desk {
                 }
             }
             Touch::Saved(name) => match *name {
+                REVERSE => {
+                    let value: Reverse = self.read(REVERSE)?;
+                    let step = Step::Reverse(value.leg());
+                    Some((tear(step, true), Kind::Reverse(value)))
+                }
                 STATE => {
                     let value: Run = self.read(STATE)?;
                     Some((tear(step_of(&value), true), Kind::Run(value)))
@@ -240,7 +330,11 @@ impl Desk {
                 let after = matches!(touch, Touch::Sent(_));
                 let txid: [u8; 32] = *txid.as_ref();
                 let run: Option<Run> = self.read(STATE);
+                let reverse: Option<Reverse> = self.read(REVERSE);
                 let step = match run {
+                    _ if reverse.is_some_and(|reverse| reverse.receive == Some(txid)) => {
+                        Step::Reverse(Leg::ReceiveOut)
+                    }
                     Some(run) if fee(&run) == Some(txid) => Step::FeeOut,
                     Some(run) if deposit(&run) == Some(txid) => Step::DepositOut,
                     _ => Step::SweepOut,
@@ -261,6 +355,12 @@ impl Desk {
                 self.pending.borrow_mut().push((at, pending));
             }
             Kind::Run(run) => self.kept.borrow_mut().push(Kept { wall, tip, run }),
+            Kind::Reverse(reverse) => {
+                let at = self.node.head().0;
+                self.reversed
+                    .borrow_mut()
+                    .push(Reversed { wall, at, reverse });
+            }
             Kind::Nothing => {}
         }
         let armed = self

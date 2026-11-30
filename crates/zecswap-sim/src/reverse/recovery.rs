@@ -580,7 +580,7 @@ impl Recovery<'_> {
         let held = shielded_to(
             chain,
             session.swap.swap_id,
-            &self.world.user_seed,
+            (&self.world.user_seed, &self.world.user_seed),
             session.swap.index,
             escrow.terms.amount,
         );

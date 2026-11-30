@@ -10,6 +10,28 @@ pub trait Sees: Send + Sync {
     fn sweep(&self, address: &str) -> u64;
 }
 
+pub trait Pays: Sees {
+    fn build(&self, to: &str, zat: u64) -> PaymentId;
+
+    fn broadcast(&self, id: PaymentId);
+
+    fn confirmations(&self, id: PaymentId) -> u64;
+}
+
+impl Pays for Zcash {
+    fn build(&self, to: &str, zat: u64) -> PaymentId {
+        Zcash::build(self, to, zat)
+    }
+
+    fn broadcast(&self, id: PaymentId) {
+        Zcash::broadcast(self, id)
+    }
+
+    fn confirmations(&self, id: PaymentId) -> u64 {
+        Zcash::confirmations(self, id)
+    }
+}
+
 impl Sees for Zcash {
     fn watch(&self, _: &JointAccount) {}
 

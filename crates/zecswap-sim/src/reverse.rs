@@ -290,7 +290,7 @@ fn setup(seed: Seed, plan: &Plan, start: Instant) -> (Arc<World>, Operator) {
         seed,
         plan.mood,
         chain.clone(),
-        zcash.clone(),
+        Arc::new(zcash.clone()),
         connect(&node, &chain, "maker", maker_key, plan.private, &alarms),
     );
     let relayer = ReverseRelayer::new(
@@ -729,7 +729,14 @@ impl World {
                     ));
                 }
                 if !recorded.paid_out
-                    || shielded_to(&self.chain, id, &self.user_seed, index, terms.amount).is_none()
+                    || shielded_to(
+                        &self.chain,
+                        id,
+                        (&self.user_seed, &self.user_seed),
+                        index,
+                        terms.amount,
+                    )
+                    .is_none()
                 {
                     fail(format!(
                         "the escrow was refunded without a verified shield to the user's refund note (paid out: {})",
