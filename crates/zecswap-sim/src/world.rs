@@ -9,9 +9,10 @@ use alloy::providers::MULTICALL3_ADDRESS;
 use alloy::providers::bindings::IMulticall3;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol;
-use alloy::sol_types::{SolCall, SolValue};
-use zecswap_chain::evm::{simulate_wall, wall_now};
+use alloy::sol_types::{SolCall, SolEvent, SolValue};
+use zecswap_chain::evm::{IErc20, IRailgun, Shielded, simulate_wall, wall_now};
 use zecswap_core::{NetworkType, PublicShare, SecretShare, SwapContext, Terms, derive_user_keys};
+use zecswap_railgun::{Keys as RailgunKeys, ShieldCiphertext, ShieldNote};
 
 use crate::node::Node;
 use crate::seed::Seed;
@@ -71,6 +72,7 @@ sol! {
     function getSwap(bytes32 id) external view returns (SwapWords);
     function count() external view returns (uint256);
     function shielded(uint256 index) external view returns (ShieldedWords);
+    event PaidTo(bytes32 indexed id, address indexed to, address relayer, uint256 fee);
 }
 
 pub fn wall() -> u64 {
@@ -129,6 +131,25 @@ pub struct Recorded {
     pub paid_out: bool,
     pub secret: U256,
     pub terms_hash: B256,
+}
+
+pub(crate) fn received_shield<'a>(
+    receipts: impl Iterator<Item = &'a Shielded>,
+    token: Address,
+    keys: &RailgunKeys,
+    expected: &ShieldNote,
+    gross: u128,
+) -> Option<u128> {
+    let mut matching = receipts.filter(|receipt| receipt.note.npk == expected.npk);
+    let receipt = matching.next()?;
+    let fee = gross / 400;
+    (matching.next().is_none()
+        && receipt.token == token
+        && receipt.value == gross - fee
+        && receipt.fee == fee
+        && receipt.note == *expected
+        && keys.open(&receipt.note).is_some())
+    .then_some(receipt.value)
 }
 
 impl Chain {
@@ -252,6 +273,31 @@ impl Chain {
         self.token_balance_at(owner, self.node.head().0)
     }
 
+    pub(crate) fn paid_to_account(&self, id: B256, recipient: Address, amount: u128) -> bool {
+        let logs = self.node.logs();
+        let mut payouts = logs
+            .iter()
+            .filter(|l| l.log.address == self.contract)
+            .filter_map(|l| {
+                let paid = PaidTo::decode_log(&l.log).ok()?;
+                (paid.id == id).then_some((l.tx, paid))
+            });
+        let Some((tx, paid)) = payouts.next() else {
+            return false;
+        };
+        if payouts.next().is_some() || paid.to != recipient || !paid.fee.is_zero() {
+            return false;
+        }
+        let mut transfers = logs
+            .iter()
+            .filter(|l| l.tx == tx && l.log.address == self.token)
+            .filter_map(|l| IErc20::Transfer::decode_log(&l.log).ok())
+            .filter(|transfer| transfer.from == self.contract);
+        transfers.next().is_some_and(|transfer| {
+            transfer.to == recipient && transfer.value == U256::from(amount)
+        }) && transfers.next().is_none()
+    }
+
     pub fn token_balance_at(&self, owner: Address, block: u64) -> u128 {
         let call = balanceOfCall { owner }.abi_encode();
         let out = self
@@ -269,6 +315,58 @@ impl Chain {
             .into_iter()
             .map(|(_, npk, value)| (npk, value))
             .collect()
+    }
+
+    pub(crate) fn mined_shields(&self) -> Vec<(B256, Shielded)> {
+        let mut notes = Vec::new();
+        for logged in self.node.logs() {
+            if logged.log.address != RAILGUN
+                || logged.log.topics().first() != Some(&IRailgun::Shield::SIGNATURE_HASH)
+            {
+                continue;
+            }
+            let event =
+                IRailgun::Shield::decode_log_data(&logged.log.data).expect("a mined Shield event");
+            assert_eq!(
+                event.commitments.len(),
+                event.shieldCiphertext.len(),
+                "missing shield ciphertext"
+            );
+            assert_eq!(
+                event.commitments.len(),
+                event.fees.len(),
+                "missing shield fee"
+            );
+            for ((preimage, ciphertext), fee) in event
+                .commitments
+                .into_iter()
+                .zip(event.shieldCiphertext)
+                .zip(event.fees)
+            {
+                assert_eq!(preimage.token.tokenType, 0, "expected an ERC-20 shield");
+                assert_eq!(
+                    preimage.token.tokenSubID,
+                    U256::ZERO,
+                    "expected an ERC-20 shield"
+                );
+                notes.push((
+                    logged.tx,
+                    Shielded {
+                        token: preimage.token.tokenAddress,
+                        value: preimage.value.to(),
+                        fee: fee.try_into().expect("a shield fee"),
+                        note: ShieldNote {
+                            npk: preimage.npk.0,
+                            ciphertext: ShieldCiphertext {
+                                encrypted_bundle: ciphertext.encryptedBundle.map(|word| word.0),
+                                shield_key: ciphertext.shieldKey.0,
+                            },
+                        },
+                    },
+                ));
+            }
+        }
+        notes
     }
 
     pub fn notes_at(&self, block: u64) -> Vec<(Address, B256, u128)> {

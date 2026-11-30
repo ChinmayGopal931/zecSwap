@@ -442,6 +442,7 @@ pub(crate) struct Landing {
     pub block: u64,
     pub tx: B256,
     pub from: Address,
+    pub value: u128,
     pub fee: u128,
     pub relayer: Address,
     pub note: B256,
@@ -452,14 +453,28 @@ pub(crate) fn landings(node: &Node, deposits: Address) -> Vec<Landing> {
     let logs = node.logs().into_iter();
     logs.filter(|logged| logged.log.address == deposits)
         .filter_map(|logged| {
-            let (from, fee, relayer, note, rescue) = match logged.log.topics().first() {
+            let (from, value, fee, relayer, note, rescue) = match logged.log.topics().first() {
                 Some(&DepositShielded::SIGNATURE_HASH) => {
                     let event = DepositShielded::decode_log(&logged.log).ok()?;
-                    (event.from, event.fee, event.relayer, event.note, false)
+                    (
+                        event.from,
+                        event.value,
+                        event.fee,
+                        event.relayer,
+                        event.note,
+                        false,
+                    )
                 }
                 Some(&Rescued::SIGNATURE_HASH) => {
                     let event = Rescued::decode_log(&logged.log).ok()?;
-                    (event.from, event.fee, event.relayer, event.note, true)
+                    (
+                        event.from,
+                        event.value,
+                        event.fee,
+                        event.relayer,
+                        event.note,
+                        true,
+                    )
                 }
                 _ => return None,
             };
@@ -467,6 +482,7 @@ pub(crate) fn landings(node: &Node, deposits: Address) -> Vec<Landing> {
                 block: logged.block,
                 tx: logged.tx,
                 from,
+                value: value.try_into().expect("deposit amount"),
                 fee: fee.saturating_to(),
                 relayer,
                 note,
@@ -815,17 +831,41 @@ impl World {
                 );
             }
         }
+        let railgun = RailgunKeys::from_seed(&self.user_seed, 0);
+        let receipts = self.chain.mined_shields();
         for landing in &landings {
             let Some(index) = place(&self.addresses, landing.from) else {
                 continue;
             };
-            let signed = kept.iter().any(|kept| {
+            let signed = kept.iter().find(|kept| {
                 kept.index == index
                     && kept.request.note() == landing.note
                     && kept.request.fee() == landing.fee
                     && matches!(kept.request, Request::Rescue(_)) == landing.rescue
             });
-            if !signed {
+            if let Some(signed) = signed {
+                let in_tx = receipts
+                    .iter()
+                    .filter(|(tx, _)| *tx == landing.tx)
+                    .map(|(_, receipt)| receipt);
+                if crate::world::received_shield(
+                    in_tx,
+                    self.chain.token,
+                    &railgun,
+                    &signed.request.shield_note(),
+                    landing.value,
+                )
+                .is_none()
+                {
+                    fail(
+                        4,
+                        format!(
+                            "deposit of address #{index} has no matching recoverable shield in {}",
+                            landing.tx
+                        ),
+                    );
+                }
+            } else {
                 fail(
                     2,
                     format!(
@@ -866,7 +906,6 @@ impl World {
                 );
             }
         }
-        let railgun = RailgunKeys::from_seed(&self.user_seed, 0);
         let shielded = self.chain.notes_at(head);
         for (from, npk, value) in &shielded {
             let Some(index) = place(&self.vaults, *from) else {
@@ -874,7 +913,7 @@ impl World {
             };
             let ours = kept.iter().any(|kept| {
                 let note = kept.request.shield_note();
-                kept.index == index && B256::from(note.npk) == *npk && railgun.open(&note).is_some()
+                kept.index == index && B256::from(note.npk) == *npk
             });
             if !ours {
                 fail(

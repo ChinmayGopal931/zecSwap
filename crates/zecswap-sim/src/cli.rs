@@ -1047,12 +1047,40 @@ impl World {
                     .sum()
             });
             let left = joint.map_or(0, |key| self.seen.unspent(key, 1));
-            let finish = match (desk::finished(last), stage) {
+            let finished = desk::finished(last);
+            let finish = match (finished, stage) {
                 (false, _) => Finish::Unfinished,
                 (true, None) => Finish::Abandoned,
                 (true, Some(CLAIMED)) => {
-                    let amount = opened.map_or(0, |opened| opened.opened.amount);
-                    Finish::Paid(amount)
+                    let proceeds = opened
+                        .filter(|_| recorded.is_some_and(|swap| swap.paid_out))
+                        .and_then(|opened| {
+                            let amount = opened.opened.amount;
+                            let net = if self.plan.railgun {
+                                shielded_to(&self.chain, opened.id, &self.cli_seed, index, amount)?
+                            } else {
+                                self.chain
+                                    .paid_to_account(opened.id, self.user_key.address(), amount)
+                                    .then_some(amount)?
+                            };
+                            Some((amount, net))
+                        });
+                    if let Some((amount, net)) = proceeds {
+                        if self.plan.railgun {
+                            shielded += net;
+                        } else {
+                            paid_account += net;
+                        }
+                        Finish::Paid(amount)
+                    } else {
+                        fail(
+                            13,
+                            format!(
+                                "swap #{index} is marked finished without a verified payout to the user"
+                            ),
+                        );
+                        Finish::Unfinished
+                    }
                 }
                 (true, Some(REFUNDED)) if deposited > 0 => Finish::SweptBack(swept),
                 (true, Some(REFUNDED)) => Finish::Cancelled,
@@ -1070,7 +1098,7 @@ impl World {
                     Finish::Unfinished
                 }
             };
-            if desk::finished(last) && stage != Some(CLAIMED) && left > 0 {
+            if finished && stage != Some(CLAIMED) && left > 0 {
                 fail(
                     11,
                     format!(
@@ -1089,25 +1117,7 @@ impl World {
                     );
                 }
             }
-            if let (Finish::Paid(amount), Some(opened)) = (&finish, opened) {
-                match self.plan.railgun {
-                    true => {
-                        let (value, held) =
-                            shielded_to(&self.chain, &self.cli_seed, index, *amount);
-                        shielded += value;
-                        if !held && self.plan.service != Service::SkipsPayouts {
-                            fail(
-                                13,
-                                format!(
-                                    "swap #{index} was claimed and {value} never reached the user's note"
-                                ),
-                            );
-                        }
-                    }
-                    false => paid_account += opened.opened.amount,
-                }
-            }
-            if settled && finish == Finish::Unfinished && !self.plan.mood.cheats_on_terms() {
+            if settled && !finished && !self.plan.mood.cheats_on_terms() {
                 fail(
                     14,
                     format!(

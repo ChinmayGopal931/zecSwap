@@ -577,13 +577,17 @@ impl Recovery<'_> {
             "refund did not pay out"
         );
         let chain = &self.world.chain;
-        let (_, held) = shielded_to(
+        let held = shielded_to(
             chain,
+            session.swap.swap_id,
             &self.world.user_seed,
             session.swap.index,
             escrow.terms.amount,
         );
-        ensure!(held && chain.shielded().len() == 1, "wrong USDC refund");
+        ensure!(
+            held.is_some() && chain.shielded().len() == 1,
+            "wrong USDC refund"
+        );
         ensure!(
             chain.token_balance(chain.contract) == 0,
             "escrow retained refunded tokens"

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use alloy::primitives::{B256, U256};
 use alloy::signers::local::PrivateKeySigner;
+use alloy::sol_types::SolEvent;
 use tokio::task::{JoinHandle, LocalSet, spawn_local};
 use tokio::time::{Instant, sleep, sleep_until};
 use zecswap_chain::evm::judge::READY_DEPTH;
@@ -647,7 +648,13 @@ impl World {
             }
             if deposit.is_some() && settled {
                 match recorded.stage {
-                    CLAIMED => self.paid(swap.opened.amount, &saved, recorded.paid_out, &mut fail),
+                    CLAIMED => self.paid(
+                        swap.id,
+                        swap.opened.amount,
+                        &saved,
+                        recorded.paid_out,
+                        &mut fail,
+                    ),
                     REFUNDED => {
                         if saved.ended != Some(End::SweptBack(swap.deposit_zat)) {
                             fail(format!(
@@ -695,7 +702,14 @@ impl World {
         }
     }
 
-    fn paid(&self, amount: u128, saved: &Saved, paid_out: bool, fail: &mut impl FnMut(String)) {
+    fn paid(
+        &self,
+        id: B256,
+        amount: u128,
+        saved: &Saved,
+        paid_out: bool,
+        fail: &mut impl FnMut(String),
+    ) {
         if !matches!(saved.ended, Some(End::Paid(_))) {
             fail(format!(
                 "the swap was claimed and the wallet ended {:?}",
@@ -703,7 +717,13 @@ impl World {
             ));
         }
         if !self.plan.railgun {
-            let held = self.chain.token_balance(key(self.seed, "user").address());
+            let recipient = key(self.seed, "user").address();
+            let held = self.chain.token_balance(recipient);
+            if !paid_out || !self.chain.paid_to_account(id, recipient, amount) {
+                fail(format!(
+                    "no token transfer for the {amount} claimed by {recipient}"
+                ));
+            }
             if held != amount {
                 fail(format!(
                     "the user's account holds {held} of the {amount} claimed"
@@ -714,10 +734,9 @@ impl World {
         let Some(index) = saved.quoted.as_ref().map(|quoted| quoted.index) else {
             return;
         };
-        let (shielded, held) = shielded_to(&self.chain, &self.user_seed, index, amount);
-        if !paid_out || !held {
+        if !paid_out || shielded_to(&self.chain, id, &self.user_seed, index, amount).is_none() {
             fail(format!(
-                "the swap was claimed and {shielded} never reached the user's note (paid out: {paid_out})"
+                "no verified shielded payout for the {amount} claimed (paid out: {paid_out})"
             ));
         }
     }
@@ -725,18 +744,37 @@ impl World {
 
 pub(crate) fn shielded_to(
     chain: &Chain,
+    id: B256,
     user_seed: &[u8],
     index: u32,
     amount: u128,
-) -> (u128, bool) {
+) -> Option<u128> {
     let keys = derive_user_keys(user_seed, NetworkType::Test, 0, index).expect("keys");
-    let note = RailgunKeys::from_seed(user_seed, 0)
-        .note(&keys.note_entropy)
-        .expect("the user's note");
-    let value = amount - FEE;
-    let shielded = value - value * 25 / 10_000;
-    let ours = (B256::from(note.npk), shielded);
-    (shielded, chain.shielded().contains(&ours))
+    let recipient = RailgunKeys::from_seed(user_seed, 0);
+    let note = recipient.note(&keys.note_entropy).expect("the user's note");
+    let logs = chain.node.logs();
+    let mut payouts = logs.iter().filter_map(|logged| {
+        if logged.log.address != chain.contract {
+            return None;
+        }
+        let paid = zecswap_chain::evm::IZecSwap::PaidOut::decode_log(&logged.log).ok()?;
+        (paid.id == id).then_some(logged.tx)
+    });
+    let tx = payouts.next()?;
+    if payouts.next().is_some() {
+        return None;
+    }
+    let receipts = chain.mined_shields();
+    crate::world::received_shield(
+        receipts
+            .iter()
+            .filter(|(hash, _)| *hash == tx)
+            .map(|(_, receipt)| receipt),
+        chain.token,
+        &recipient,
+        &note,
+        amount.checked_sub(FEE)?,
+    )
 }
 
 pub(crate) fn notes(node: &Node) -> Arc<dyn Fn(String) + Send + Sync> {

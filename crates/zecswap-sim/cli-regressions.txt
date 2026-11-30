@@ -5,6 +5,7 @@
 34 catches an open fee sent unsaved and one never sent again once lost
 37 catches an open fee paid by a wallet that cannot then afford the deposit, and a deposit request posted unsaved
 48 catches a swap cancelled before its deposit never finished, the joint account and the deposit unsaved, and a deposit sent before it is saved
+68 catches a swap counted as paid without its mined note when the relayer leaves the payout to a separate call
 75 catches a deposit sent unsaved, a deposit request posted unsaved, and a landed request kept in deposit.json
 109 catches a sweep back sent unsaved, and one never waited for
 139 catches a sweep back sent unsaved, and one swept before the deposit is mined
