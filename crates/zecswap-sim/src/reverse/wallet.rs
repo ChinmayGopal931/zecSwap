@@ -117,7 +117,7 @@ impl Wallet {
         RelayerApi::over("http://relayer.sim", self.relayer.clone())
     }
 
-    fn user(&self, run: u32) -> ReverseUser {
+    pub(super) fn user(&self, run: u32) -> ReverseUser {
         let name = format!("wallet-{run}");
         ReverseUser::new(
             &self.user_seed,
@@ -164,7 +164,7 @@ impl Wallet {
         }
     }
 
-    async fn open(&self, user: &ReverseUser) -> Result<Option<ReverseSwap>> {
+    pub(super) async fn open(&self, user: &ReverseUser) -> Result<Option<ReverseSwap>> {
         let saved = self.saved();
         let mut swap = match saved.swap {
             Some(swap) => swap,
@@ -202,7 +202,7 @@ impl Wallet {
         Ok(Some(swap))
     }
 
-    async fn fund(&self, user: &ReverseUser, swap: &ReverseSwap) -> Result<bool> {
+    pub(super) async fn fund(&self, user: &ReverseUser, swap: &ReverseSwap) -> Result<bool> {
         loop {
             if self.chain.recorded(swap.swap_id).stage != 0 {
                 let now = wall_now();

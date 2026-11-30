@@ -1,3 +1,4 @@
+pub mod recovery;
 mod wallet;
 
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use tokio::time::{Instant, sleep};
 use zecswap_chain::evm::{Reveal, Stage, Window, Windows, simulate_wall};
 use zecswap_core::SecretShare;
 
-use crate::alerts::Alarms;
+use crate::alerts::{Alarms, Operator};
 pub use crate::maker::ReverseMood;
 use crate::maker::{
     Escrow, MAX_READY_WAIT, REVERSE_T0_TO_T1, REVERSE_TO_T0, ReverseMaker, ReverseMakerDoor,
@@ -269,9 +270,8 @@ struct World {
     alarms: Arc<Alarms>,
 }
 
-async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
+fn setup(seed: Seed, plan: &Plan, start: Instant) -> (Arc<World>, Operator) {
     simulate_wall(Some(EPOCH as i64));
-    let start = Instant::now();
     let node = Node::new(seed, CHAIN_ID, EPOCH - SLOT, plan.weather);
     let chain = Chain::deploy(&node, true);
     let (maker_key, relayer_key, funder_key) = (
@@ -317,7 +317,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         seed,
         user_seed,
         chain: chain.clone(),
-        zcash: zcash.clone(),
+        zcash,
         maker: Net::to(
             seed,
             "maker",
@@ -348,23 +348,37 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
     let world = Arc::new(World {
         seed,
         plan: plan.clone(),
-        chain: chain.clone(),
-        maker: maker.clone(),
+        chain,
+        maker,
         relayer,
-        wallet: wallet.clone(),
+        wallet,
         user_seed,
         shares: Shares::default(),
         disagreements: Arc::default(),
         alarms,
     });
+    (world, operator)
+}
+
+async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
+    let start = Instant::now();
+    let (world, operator) = setup(seed, &plan, start);
+    let node = &world.chain.node;
+    let wallet = &world.wallet;
+    let clears = start + Duration::from_secs(plan.clears);
     let background = [
         ("the chain", spawn_local(ticks(node.clone(), start))),
         ("the operator", spawn_local(operator.tend())),
         (
             "the Zcash chain",
-            spawn_local(zcash_blocks(zcash, seed, plan.zcash_loss, clears)),
+            spawn_local(zcash_blocks(
+                wallet.zcash.clone(),
+                seed,
+                plan.zcash_loss,
+                clears,
+            )),
         ),
-        ("the maker", spawn_local(maker.tend())),
+        ("the maker", spawn_local(world.maker.clone().tend())),
         (
             "the observer",
             spawn_local({
@@ -376,7 +390,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
     let horizon = || world.alarms.until(start + Duration::from_secs(HORIZON));
     let life = lives(
         "the wallet",
-        &*notes(&node),
+        &*notes(node),
         start,
         horizon,
         &plan.crashes,

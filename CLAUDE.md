@@ -99,6 +99,22 @@ No hand-written example tests (Conventions). These stand in for them:
   the ZEC arrives, on the busy relayer; the deposit spendable around the last moment to ready; a
   short deposit; a two-block reorg behind every transaction; a claim seconds before `t1`; a lying
   quote.
+- **Reverse wallet recovery** (`reverse/recovery.rs`). A separate campaign drives
+  `ReverseUser::watch_deposit` and `ready` with the SQLite wallet and lightwalletd. The maker pays
+  the joint address in two installments. The last installment's block is replaced after the user
+  has scanned it. Seeds 0..256 cover confirmation depths 3 through 10 and one- or two-block
+  reorgs. Each combination runs with the last installment mined again or dropped, a restart before
+  or after scanning the replacement, heights on either side of NU7, and a maker that scanned the
+  old deposit or was offline. Seeds 256..320 cross those choices at two confirmations with the
+  time of the ready attempt. A two-block reorg can land after the wallet saves its signed deadline
+  and before the relayer receives the authorization. If the installment disappears, the honest
+  maker leaves the escrow for the user to refund at `t1`. If the installment returns, the maker
+  claims and the user receives the ZEC. A lightwalletd that keeps serving an old Ironwood subtree
+  root must block signing until the wallet gets a consistent view.
+  The workspace runs all 320 schedules by default. Higher seeds reuse the schedules with different
+  keys and amounts. The winner proves a sweep, reopens its wallet and broadcasts the sweep.
+  The contract credit or shielded refund, the recipient's note and the mined fee are checked
+  against the two ledgers. The relayer uses the reverse run's token funding model.
 - **Deposits and rescues** (`deposits.rs`, its wallet, relayer and paid-out swap in `deposits/`).
   The same seed run by `deposits::run` is an hour of one wallet's deposit addresses: public tUSD
   arriving at them (at the address shown, at one used before, some addresses ahead, past the gap,
@@ -188,6 +204,10 @@ No hand-written example tests (Conventions). These stand in for them:
   fixed rate, or not at all) and followed: `transaction_status`, `nonce_taken` twelve deep,
   `nonces`, and `rebroadcast` a minute after no node knows it; a funding is refused while its config
   (`validate_config`) or adapter (`check_funding_adapter`) fails, then validated and sponsored. The
+  workspace also runs 24 schedules with a private send, a reverse funding and a request for the
+  wrong network arriving within one block interval. All six arrival orders run with and without
+  duplicate delivery and with and without a restart during the arrivals. Exactly two transactions
+  must settle, and the caller on the wrong network must receive the refusal. The broader campaign's
   seed picks the requests, each proved when it is first posted at the network's gas price within
   the cap, and proved again where the relayer finds that price over twice the network's: honest
   sends (a private send, a withdrawal, a batch of two, one posted after a noncanonical twin, one
@@ -481,9 +501,7 @@ No hand-written example tests (Conventions). These stand in for them:
   `send` or `send-many`. `Session.prover` is shared, so a typing does not build the proving key
   again.
 - **Not simulated yet**, and so without tests beyond the known answers:
-  `ReverseUser::ready`'s wallet half and `watch_deposit` as the client composes them (the wallet
-  calls they make are simulated in the Zcash run, the reverse run still gives `ready` its spendable
-  balance), of the relayer-side request checks, `evm/deposits.rs`'s gas-price cap, ETH check and
+  Of the relayer-side request checks, `evm/deposits.rs`'s gas-price cap, ETH check and
   `covers`, which the deposit relayer never trips; the Railgun cross-contract funding of an escrow
   and its proof (the reverse run's relayer funds from tokens of its own, the relayer run's through
   stand-ins of Railgun and Relay Adapt, which are not Railgun's deployed contracts and are checked
@@ -506,13 +524,13 @@ No hand-written example tests (Conventions). These stand in for them:
   Sapling and transparent funds, `import_joint_view`, `Wallet::fee`, a sweep of exactly 64 notes (a
   64-action proof is half a minute), expiry after NU7 (120 blocks), scans over `SYNC_BATCH_SIZE`,
   `zcash::connect`'s endpoint settings and TLS, answers out of protocol (a tip past `u32`, a tree
-  state of another fork than its blocks), the wall clock the backend stamps rows with, and subtree
-  roots that matter: a wallet here scans every block from its birthday, so the roots `sync.rs`
-  stores are never needed and its root bookkeeping has no mutant; nor has the rule that an empty
-  frame does not reset a silent call's deadline, as the HTTP/2 library here delivers none, nor the
-  ten blocks a reorg rewinds, as fewer still converge, nor `safe + 1 < at` beside the young wallet's
-  step back, as no seed has a first checkpoint that high, its three steps a sync, as a seed that went
-  past them would never end, nor which refusals alert, as no database error is simulated. The
+  state of another fork than its blocks), the wall clock the backend stamps rows with, and spends
+  that require a stored root from before the wallet's birthday. The recovery campaign checks a
+  changed Ironwood root after the birthday. Root bookkeeping has no mutant. The HTTP/2 library
+  delivers no empty frames to exercise the silent-call deadline. Fewer than ten blocks of rewind
+  still converge here, no seed has a first checkpoint high enough to exercise `safe + 1 < at`,
+  and a seed that went past three steps back in one sync would never end. The simulation does
+  not inject database errors to check which refusals alert. The
   signer's refusals of transparent or Sapling parts, of a value balance that does not add up and of
   spends already signed are met only by sweeps other rules refuse too. The node model takes the
   sighash of a shielded-only transaction to be its txid digest, checks no ZIP 317 action count

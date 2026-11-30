@@ -41,7 +41,18 @@ pub(super) async fn run(
     batch_size: u32,
     mut watch: Watch<'_>,
 ) -> Result<(), Error> {
-    update_roots(
+    let roots_agree = refresh_roots(client, db).await?;
+    while running(client, network, cache, db, batch_size, &mut watch).await? {}
+    if !roots_agree && !refresh_roots(client, db).await? {
+        return Err(Error::Wallet(
+            "subtree roots still disagree after scanning the chain".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn refresh_roots(client: &mut Lightwalletd, db: &mut Db) -> Result<bool, Error> {
+    let sapling = update_roots(
         client,
         db,
         ShieldedProtocol::Sapling,
@@ -49,7 +60,7 @@ pub(super) async fn run(
         Db::put_sapling_subtree_roots,
     )
     .await?;
-    update_roots(
+    let orchard = update_roots(
         client,
         db,
         ShieldedProtocol::Orchard,
@@ -57,7 +68,7 @@ pub(super) async fn run(
         Db::put_orchard_subtree_roots,
     )
     .await?;
-    update_roots(
+    let ironwood = update_roots(
         client,
         db,
         ShieldedProtocol::Ironwood,
@@ -65,8 +76,7 @@ pub(super) async fn run(
         Db::put_ironwood_subtree_roots,
     )
     .await?;
-    while running(client, network, cache, db, batch_size, &mut watch).await? {}
-    Ok(())
+    Ok(sapling && orchard && ironwood)
 }
 
 async fn update_roots<H, E>(
@@ -75,28 +85,24 @@ async fn update_roots<H, E>(
     protocol: ShieldedProtocol,
     get: impl Fn(&mut Db, u64) -> Result<Option<H>, E>,
     put: impl Fn(&mut Db, u64, &[CommitmentTreeRoot<H>]) -> Result<(), E>,
-) -> Result<(), Error>
+) -> Result<bool, Error>
 where
     H: HashSer + PartialEq,
     E: Display,
 {
     let start = held_roots(db, &get)?.saturating_sub(1);
     let roots = download_roots(client, protocol, start).await?;
-    add_roots(db, start, &roots, &get, &put)
-}
-
-fn add_roots<H: PartialEq, E: Display>(
-    db: &mut Db,
-    start: u64,
-    roots: &[CommitmentTreeRoot<H>],
-    get: &impl Fn(&mut Db, u64) -> Result<Option<H>, E>,
-    put: &impl Fn(&mut Db, u64, &[CommitmentTreeRoot<H>]) -> Result<(), E>,
-) -> Result<(), Error> {
+    let Some(first) = roots.first() else {
+        return Ok(true);
+    };
     let held = get(db, start).map_err(Error::wallet)?;
-    if adds_to(held.as_ref(), roots) {
-        put(db, start, roots).map_err(Error::wallet)?;
+    if held.as_ref().is_some_and(|hash| hash != first.root_hash()) {
+        return Ok(false);
     }
-    Ok(())
+    if held.is_none() || roots.len() > 1 {
+        put(db, start, &roots).map_err(Error::wallet)?;
+    }
+    Ok(true)
 }
 
 fn held_roots<H, E: Display>(
@@ -113,14 +119,6 @@ fn held_roots<H, E: Display>(
         }
     }
     Ok(held)
-}
-
-fn adds_to<H: PartialEq>(held: Option<&H>, roots: &[CommitmentTreeRoot<H>]) -> bool {
-    match roots {
-        [] => false,
-        [last] => held != Some(last.root_hash()),
-        _ => true,
-    }
 }
 
 async fn download_roots<H: HashSer>(

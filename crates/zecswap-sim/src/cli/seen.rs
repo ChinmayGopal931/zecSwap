@@ -24,12 +24,7 @@ impl Seen {
     }
 
     pub fn unspent(&self, key: usize, confirmations: u32) -> u64 {
-        let tip = self.ledger.tip().0;
-        let held = self.ledger.holdings(key, tip);
-        let ripe = held
-            .iter()
-            .filter(|note| note.spent.is_none() && tip + 1 - note.mined >= confirmations);
-        ripe.map(|note| note.value).sum()
+        self.ledger.unspent(key, confirmations)
     }
 }
 
