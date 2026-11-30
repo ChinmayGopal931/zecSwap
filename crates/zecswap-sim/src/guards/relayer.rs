@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +54,31 @@ pub struct Counted {
 
 type Spends = Vec<(u16, B256)>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    /// First handler entry for each logical request, in arrival order and simulated seconds.
+    pub arrivals: Vec<(usize, u64)>,
+    pub duplicate_deliveries: Vec<usize>,
+    pub overlapping: BTreeSet<(usize, usize)>,
+    pub lifetimes: Vec<(u64, Option<u64>)>,
+    active: Vec<usize>,
+}
+
+pub(super) enum Delivery {
+    Normal,
+    Duplicate,
+}
+
+struct Visit<'a>(&'a Mutex<Traffic>, usize);
+
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        let mut traffic = self.0.lock().unwrap();
+        let index = traffic.active.iter().position(|n| *n == self.1).unwrap();
+        traffic.active.swap_remove(index);
+    }
+}
+
 struct Flying<'a> {
     relayer: &'a Relayer,
     key: B256,
@@ -80,6 +105,7 @@ pub struct Relayer {
     lives: watch::Sender<u64>,
     sponsors: Mutex<Option<Result<(), String>>>,
     flying: Mutex<Vec<(B256, Spends)>>,
+    traffic: Mutex<Traffic>,
     counted: Mutex<Vec<Counted>>,
     wrong: Mutex<Vec<String>>,
 }
@@ -97,6 +123,14 @@ struct Alive(Arc<Relayer>);
 impl Drop for Alive {
     fn drop(&mut self) {
         *self.0.life.lock().unwrap() = None;
+        self.0
+            .traffic
+            .lock()
+            .unwrap()
+            .lifetimes
+            .last_mut()
+            .unwrap()
+            .1 = Some(self.0.start.elapsed().as_secs());
         self.0.lives.send_modify(|life| *life += 1);
     }
 }
@@ -124,6 +158,7 @@ impl Relayer {
             lives: watch::channel(0).0,
             sponsors: Mutex::default(),
             flying: Mutex::default(),
+            traffic: Mutex::default(),
             counted: Mutex::default(),
             wrong: Mutex::default(),
         })
@@ -161,6 +196,11 @@ impl Relayer {
             Some(self.signer.clone()),
         );
         *self.life.lock().unwrap() = Some(Arc::new(settlement));
+        self.traffic
+            .lock()
+            .unwrap()
+            .lifetimes
+            .push((self.start.elapsed().as_secs(), None));
         *self.sponsors.lock().unwrap() = None;
         let _alive = Alive(self.clone());
         loop {
@@ -176,7 +216,39 @@ impl Relayer {
         self.life.lock().unwrap().clone()
     }
 
-    pub async fn serve(&self, number: usize, post: &super::Post) -> Reply {
+    pub(super) fn traffic(&self) -> Traffic {
+        self.traffic.lock().unwrap().clone()
+    }
+
+    fn enter(&self, number: usize, delivery: Delivery) -> Visit<'_> {
+        let mut traffic = self.traffic.lock().unwrap();
+        if !traffic.arrivals.iter().any(|(n, _)| *n == number) {
+            traffic
+                .arrivals
+                .push((number, self.start.elapsed().as_secs()));
+        }
+        if matches!(delivery, Delivery::Duplicate) {
+            traffic.duplicate_deliveries.push(number);
+        }
+        let Traffic {
+            active,
+            overlapping,
+            ..
+        } = &mut *traffic;
+        for &other in active.iter() {
+            overlapping.insert((number.min(other), number.max(other)));
+        }
+        active.push(number);
+        Visit(&self.traffic, number)
+    }
+
+    pub(super) async fn serve(
+        &self,
+        number: usize,
+        post: &super::Post,
+        delivery: Delivery,
+    ) -> Reply {
+        let _visit = self.enter(number, delivery);
         let mut lives = self.lives.subscribe();
         let Some(settlement) = self.settlement() else {
             return Reply::Lost;

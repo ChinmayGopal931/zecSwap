@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use zecswap_sim::hunt::{Hunt, Kind, Told, folder, seated, spread};
@@ -25,6 +26,7 @@ fn regressions(list: &str) -> Vec<u64> {
 }
 
 fn hold<P: Debug + Send, E: Debug + Send>(seeds: &[u64], run: fn(u64) -> Report<P, E>) {
+    assert!(!seeds.is_empty(), "no simulation seeds selected");
     let mut failed = Vec::new();
     spread(seeds, run, |report| {
         if !report.failures.is_empty() {
@@ -77,23 +79,27 @@ where
     });
 }
 
-fn replays<P: Debug + Send, E: Debug + Send>(
+fn replays<P: Debug + Send, E: Debug + Send + PartialEq>(
     run: fn(u64) -> Report<P, E>,
     some: impl IntoIterator<Item = u64>,
 ) {
     let twice = |seed| (run(seed), run(seed));
-    spread(
-        &seeds("ZECSWAP_SIM_REPLAY", some),
-        twice,
-        |(first, second)| {
-            let seed = first.seed;
-            assert_eq!(first.trace, second.trace, "seed {seed} ran two ways");
-            assert_eq!(
-                first.failures, second.failures,
-                "seed {seed} judged two ways"
-            );
-        },
-    );
+    let selected = seeds("ZECSWAP_SIM_REPLAY", some);
+    assert!(!selected.is_empty(), "no replay seeds selected");
+    spread(&selected, twice, |(first, second)| {
+        let seed = first.seed;
+        assert_eq!(first.trace, second.trace, "seed {seed} ran two ways");
+        assert_eq!(
+            first.failures, second.failures,
+            "seed {seed} judged two ways"
+        );
+        assert!(first.failures.is_empty(), "{}", first.story());
+        assert_eq!(first.ended, second.ended, "seed {seed} ended two ways");
+        assert_eq!(
+            first.stage, second.stage,
+            "seed {seed} left two chain stages"
+        );
+    });
 }
 
 fn asked(all: &[u64]) -> Vec<(Kind, Vec<u64>)> {
@@ -361,6 +367,8 @@ fn a_relayer_asked_nothing_wrong_serves_each_request() {
 fn overlapping_relayer_requests_settle_once() {
     let schedules = seeds("ZECSWAP_SIM_SEEDS", 0..24);
     assert!(!schedules.is_empty(), "no relayer schedules selected");
+    let mut orders = BTreeSet::new();
+    let mut concurrent = BTreeSet::new();
     spread(
         &schedules,
         |seed| guards::run_with(seed, guards::Plan::overlapping(seed)),
@@ -374,8 +382,75 @@ fn overlapping_relayer_requests_settle_once() {
                 "{}",
                 report.story()
             );
+            let seed = report.seed;
+            let traffic = &ended.traffic;
+            let copies = seed % 12 >= 6;
+            let restart = seed % 24 >= 12;
+            let mut expected: Vec<_> = report.plan.requests.iter().enumerate().collect();
+            expected.sort_by_key(|(_, request)| request.at);
+            let expected: Vec<_> = expected.iter().map(|(number, _)| *number).collect();
+            let order: Vec<_> = traffic.arrivals.iter().map(|(number, _)| *number).collect();
+            assert_eq!(order, expected, "handler arrival order in seed {seed}");
+            assert_eq!(
+                order.len(),
+                3,
+                "both valid requests and the refusal must arrive"
+            );
+            let first = traffic.arrivals[0].1;
+            let last = traffic.arrivals[2].1;
+            assert!(
+                last - first <= 2,
+                "requests missed their two-second burst in seed {seed}"
+            );
+            let mut delivered = traffic.duplicate_deliveries.clone();
+            delivered.sort_unstable();
+            assert_eq!(
+                delivered,
+                if copies { vec![0, 1, 2] } else { vec![] },
+                "extra deliveries in seed {seed}"
+            );
+            if copies {
+                assert!(
+                    traffic.overlapping.iter().any(|(a, b)| a == b),
+                    "no duplicate was in flight in seed {seed}"
+                );
+            }
+            assert_eq!(
+                traffic.lifetimes.len(),
+                1 + usize::from(restart),
+                "relayer lifetimes in seed {seed}"
+            );
+            if restart {
+                let stopped = traffic.lifetimes[0].1.expect("first relayer stopped");
+                assert!(
+                    (first..=last).contains(&stopped) && traffic.lifetimes[1].0 > stopped,
+                    "restart missed the burst in seed {seed}"
+                );
+            }
+            orders.insert((copies, restart, order));
+            if traffic.overlapping.contains(&(0, 1)) {
+                concurrent.insert((copies, restart));
+            }
         },
     );
+    if schedules
+        .iter()
+        .map(|s| s % 24)
+        .collect::<BTreeSet<_>>()
+        .len()
+        == 24
+    {
+        assert_eq!(
+            orders.len(),
+            24,
+            "each fault combination must exercise all six arrival orders"
+        );
+        assert_eq!(
+            concurrent.len(),
+            4,
+            "the two valid handlers must overlap under each fault combination"
+        );
+    }
 }
 
 #[test]
@@ -413,16 +488,27 @@ fn a_guard_seed_replays_to_the_same_trace() {
     replays(guards::run, 3..6);
 }
 
-#[test]
-fn a_command_line_swap_with_nothing_wrong_pays_the_users_note() {
-    let report = seated(|| cli::run_with(1, cli::Plan::plain()));
+fn check_cli_payout(service: zecswap_sim::Service) {
+    let plan = cli::Plan {
+        service,
+        ..cli::Plan::plain()
+    };
+    let report = seated(|| cli::run_with(1, plan));
     assert!(report.failures.is_empty(), "{}", report.story());
     let ended = report.ended.as_ref().expect("a tally");
-    assert!(
-        matches!(ended.swaps.as_slice(), [cli::Finish::Paid(_)]),
-        "{}",
-        report.story()
-    );
+    assert_eq!(ended.swaps, [cli::Finish::Paid(5_000_000)]);
+    // The relayer takes 150,000 units and Railgun takes 25 basis points of the rest.
+    assert_eq!(ended.shielded, 4_837_875);
+}
+
+#[test]
+fn a_command_line_swap_with_nothing_wrong_pays_the_users_note() {
+    check_cli_payout(zecswap_sim::Service::Honest);
+}
+
+#[test]
+fn the_cli_recovers_the_note_when_the_first_payout_is_skipped() {
+    check_cli_payout(zecswap_sim::Service::SkipsPayouts);
 }
 
 #[test]

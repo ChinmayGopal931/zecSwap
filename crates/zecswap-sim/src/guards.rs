@@ -31,7 +31,8 @@ use crate::run::{Report, lives, notes, paused, ticks};
 use crate::seed::Seed;
 use crate::world::{CHAIN_ID, EPOCH, LATE_WINDOW, MIN_WINDOW, artifact, key};
 use railgun::{Circuit, Coin, Draft, Out, Reads, root};
-use relayer::{Desk, MAX_GAS, RATE, Relayer, Reply};
+pub use relayer::Traffic;
+use relayer::{Delivery, Desk, MAX_GAS, RATE, Relayer, Reply};
 use wallet::{AMOUNT, COINS, FLOOR, Ground, coins};
 
 const HORIZON: u64 = 90 * 60;
@@ -376,6 +377,7 @@ struct Posted {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ended {
+    pub traffic: Traffic,
     pub served: usize,
     pub refused: usize,
     pub landed: usize,
@@ -911,7 +913,10 @@ impl World {
                 let world = self.clone();
                 let post = post.clone();
                 spawn_local(async move {
-                    let reply = world.relayer.serve(number, &post).await;
+                    let reply = world
+                        .relayer
+                        .serve(number, &post, Delivery::Duplicate)
+                        .await;
                     world.replied(number, index, reply);
                 });
             }
@@ -919,7 +924,7 @@ impl World {
             if request.ask == Ask::Funded(Funded::Again) && self.done(&post) {
                 self.node
                     .note(format!("request {number}.{index} posted again"));
-                let reply = self.relayer.serve(number, &post).await;
+                let reply = self.relayer.serve(number, &post, Delivery::Normal).await;
                 self.replied(number, index, reply);
             }
         }
@@ -942,7 +947,7 @@ impl World {
             if start.elapsed().as_secs() > LAST_POST {
                 return post;
             }
-            let reply = self.relayer.serve(number, &post).await;
+            let reply = self.relayer.serve(number, &post, Delivery::Normal).await;
             self.replied(number, index, reply.clone());
             let wait = match reply {
                 Reply::Sent(_) if must != Must::Serve => return post,
@@ -986,7 +991,10 @@ impl World {
             .collect();
         let replies = self.replies.lock().unwrap().clone();
         let settled = self.plan.settled() <= HORIZON;
-        let mut ended = Ended::default();
+        let mut ended = Ended {
+            traffic: self.relayer.traffic(),
+            ..Ended::default()
+        };
         let mut fail = |what: String| failures.push(what);
         let posts = self.posts.lock().unwrap().clone();
         for (&(number, index), versions) in &posts {

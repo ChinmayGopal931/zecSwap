@@ -728,11 +728,11 @@ impl World {
                         saved.ended
                     ));
                 }
-                let (shielded, held) =
-                    shielded_to(&self.chain, &self.user_seed, index, terms.amount);
-                if !recorded.paid_out || !held {
+                if !recorded.paid_out
+                    || shielded_to(&self.chain, id, &self.user_seed, index, terms.amount).is_none()
+                {
                     fail(format!(
-                        "the escrow was refunded and {shielded} never reached the user's refund note (paid out: {})",
+                        "the escrow was refunded without a verified shield to the user's refund note (paid out: {})",
                         recorded.paid_out
                     ));
                 }
