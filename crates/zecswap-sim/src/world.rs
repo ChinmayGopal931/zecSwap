@@ -163,7 +163,7 @@ mod tests {
         let note = keys.note(&[9; 32]).unwrap();
         let token = Address::repeat_byte(1);
         let receipt = Shielded {
-            note: note.clone(),
+            note,
             token,
             value: 39_901,
             fee: 100,
