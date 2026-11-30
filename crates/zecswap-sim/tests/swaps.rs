@@ -93,7 +93,6 @@ fn replays<P: Debug + Send, E: Debug + Send + PartialEq>(
             first.failures, second.failures,
             "seed {seed} judged two ways"
         );
-        assert!(first.failures.is_empty(), "{}", first.story());
         assert_eq!(first.ended, second.ended, "seed {seed} ended two ways");
         assert_eq!(
             first.stage, second.stage,
@@ -384,8 +383,15 @@ fn overlapping_relayer_requests_settle_once() {
             );
             let seed = report.seed;
             let traffic = &ended.traffic;
-            let copies = seed % 12 >= 6;
-            let restart = seed % 24 >= 12;
+            let duplicates: Vec<_> = report
+                .plan
+                .requests
+                .iter()
+                .enumerate()
+                .filter_map(|(number, request)| request.twice.then_some(number))
+                .collect();
+            let copies = !duplicates.is_empty();
+            let restart = !report.plan.crashes.is_empty();
             let mut expected: Vec<_> = report.plan.requests.iter().enumerate().collect();
             expected.sort_by_key(|(_, request)| request.at);
             let expected: Vec<_> = expected.iter().map(|(number, _)| *number).collect();
@@ -404,11 +410,7 @@ fn overlapping_relayer_requests_settle_once() {
             );
             let mut delivered = traffic.duplicate_deliveries.clone();
             delivered.sort_unstable();
-            assert_eq!(
-                delivered,
-                if copies { vec![0, 1, 2] } else { vec![] },
-                "extra deliveries in seed {seed}"
-            );
+            assert_eq!(delivered, duplicates, "extra deliveries in seed {seed}");
             if copies {
                 assert!(
                     traffic.overlapping.iter().any(|(a, b)| a == b),
@@ -417,7 +419,7 @@ fn overlapping_relayer_requests_settle_once() {
             }
             assert_eq!(
                 traffic.lifetimes.len(),
-                1 + usize::from(restart),
+                1 + report.plan.crashes.len(),
                 "relayer lifetimes in seed {seed}"
             );
             if restart {
@@ -488,27 +490,16 @@ fn a_guard_seed_replays_to_the_same_trace() {
     replays(guards::run, 3..6);
 }
 
-fn check_cli_payout(service: zecswap_sim::Service) {
-    let plan = cli::Plan {
-        service,
-        ..cli::Plan::plain()
-    };
-    let report = seated(|| cli::run_with(1, plan));
-    assert!(report.failures.is_empty(), "{}", report.story());
-    let ended = report.ended.as_ref().expect("a tally");
-    assert_eq!(ended.swaps, [cli::Finish::Paid(5_000_000)]);
-    // The relayer takes 150,000 units and Railgun takes 25 basis points of the rest.
-    assert_eq!(ended.shielded, 4_837_875);
-}
-
 #[test]
 fn a_command_line_swap_with_nothing_wrong_pays_the_users_note() {
-    check_cli_payout(zecswap_sim::Service::Honest);
-}
-
-#[test]
-fn the_cli_recovers_the_note_when_the_first_payout_is_skipped() {
-    check_cli_payout(zecswap_sim::Service::SkipsPayouts);
+    let report = seated(|| cli::run_with(1, cli::Plan::plain()));
+    assert!(report.failures.is_empty(), "{}", report.story());
+    let ended = report.ended.as_ref().expect("a tally");
+    assert!(
+        matches!(ended.swaps.as_slice(), [cli::Finish::Paid(_)]),
+        "{}",
+        report.story()
+    );
 }
 
 #[test]

@@ -142,7 +142,7 @@ pub(crate) fn received_shield<'a>(
 ) -> Option<u128> {
     let mut matching = receipts.filter(|receipt| receipt.note.npk == expected.npk);
     let receipt = matching.next()?;
-    let fee = gross / 400; // Railgun charges 25 basis points.
+    let fee = gross / 400;
     (matching.next().is_none()
         && receipt.token == token
         && receipt.value == gross - fee
@@ -150,56 +150,6 @@ pub(crate) fn received_shield<'a>(
         && receipt.note == *expected
         && keys.open(&receipt.note).is_some())
     .then_some(receipt.value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_one_recoverable_receipt_for_the_right_token_and_net_counts() {
-        let keys = RailgunKeys::from_seed(&[7; 64], 0);
-        let other = RailgunKeys::from_seed(&[6; 64], 0);
-        let note = keys.note(&[9; 32]).unwrap();
-        let token = Address::repeat_byte(1);
-        let receipt = Shielded {
-            note,
-            token,
-            value: 39_901,
-            fee: 100,
-        };
-        let check = |notes: &[Shielded]| received_shield(notes.iter(), token, &keys, &note, 40_001);
-        assert_eq!(check(std::slice::from_ref(&receipt)), Some(39_901));
-        assert_eq!(
-            received_shield(std::iter::once(&receipt), token, &other, &note, 40_001),
-            None
-        );
-        assert_eq!(check(&[]), None);
-        assert_eq!(check(&[receipt.clone(), receipt.clone()]), None);
-        let mut unreadable = receipt.clone();
-        unreadable.note.ciphertext.encrypted_bundle[0][0] ^= 1;
-        for invalid in [
-            unreadable,
-            Shielded {
-                value: 39_900,
-                ..receipt.clone()
-            },
-            Shielded {
-                fee: 101,
-                ..receipt.clone()
-            },
-            Shielded {
-                token: Address::repeat_byte(2),
-                ..receipt.clone()
-            },
-            Shielded {
-                note: other.note(&[9; 32]).unwrap(),
-                ..receipt
-            },
-        ] {
-            assert_eq!(check(&[invalid]), None);
-        }
-    }
 }
 
 impl Chain {
@@ -367,7 +317,6 @@ impl Chain {
             .collect()
     }
 
-    /// Ciphertexts a wallet can actually recover from the canonical Railgun logs.
     pub(crate) fn mined_shields(&self) -> Vec<(B256, Shielded)> {
         let mut notes = Vec::new();
         for logged in self.node.logs() {

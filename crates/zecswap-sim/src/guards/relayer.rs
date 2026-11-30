@@ -56,7 +56,6 @@ type Spends = Vec<(u16, B256)>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Traffic {
-    /// First handler entry for each logical request, in arrival order and simulated seconds.
     pub arrivals: Vec<(usize, u64)>,
     pub duplicate_deliveries: Vec<usize>,
     pub overlapping: BTreeSet<(usize, usize)>,

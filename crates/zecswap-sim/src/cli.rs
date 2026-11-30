@@ -1047,7 +1047,8 @@ impl World {
                     .sum()
             });
             let left = joint.map_or(0, |key| self.seen.unspent(key, 1));
-            let finish = match (desk::finished(last), stage) {
+            let finished = desk::finished(last);
+            let finish = match (finished, stage) {
                 (false, _) => Finish::Unfinished,
                 (true, None) => Finish::Abandoned,
                 (true, Some(CLAIMED)) => {
@@ -1097,7 +1098,7 @@ impl World {
                     Finish::Unfinished
                 }
             };
-            if desk::finished(last) && stage != Some(CLAIMED) && left > 0 {
+            if finished && stage != Some(CLAIMED) && left > 0 {
                 fail(
                     11,
                     format!(
@@ -1116,7 +1117,7 @@ impl World {
                     );
                 }
             }
-            if settled && finish == Finish::Unfinished && !self.plan.mood.cheats_on_terms() {
+            if settled && !finished && !self.plan.mood.cheats_on_terms() {
                 fail(
                     14,
                     format!(
