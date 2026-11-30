@@ -459,8 +459,8 @@ MUTANTS = {
     "joint-imported-twice": (ZCASH, [
         (
             WALLET,
-            "        if let Some(account) = self.find_joint(joint, &ufvk)? {\n            return Ok(account);\n        }\n        self.check_server(client).await?;\n        let birthday = Self::birthday_at_tip(client).await?;\n        let purpose",
-            "        self.check_server(client).await?;\n        let birthday = Self::birthday_at_tip(client).await?;\n        let purpose",
+            "        if let Some(account) = self.find_joint(joint, &ufvk)? {\n            return Ok(account);\n        }\n        self.check_server(client).await?;\n        let birthday = Self::birthday_at(client, None).await?;\n        let purpose",
+            "        self.check_server(client).await?;\n        let birthday = Self::birthday_at(client, None).await?;\n        let purpose",
         ),
     ]),
     "any-joint-tracked": (ZCASH, [
