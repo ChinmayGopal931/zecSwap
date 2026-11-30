@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-5 -5 92.5 24" width="555" height="144" role="img" aria-labelledby="title">
+  <title id="title">Veylor</title>
+  <defs>
+    <path id="vw" d="M0 0L4 14L6 14L10 0M24.5 0L14.5 0L14.5 14L24.5 14M17.1 7L23 7M29 0L34 7L39 0M34 7L34 14M43.5 0L43.5 14L53.5 14M61 0L68 0L68 11L65 14L58 14L58 3ZM72.5 14L72.5 0L80 0L82.5 2.5L82.5 4.5L80 7L72.5 7M79 7L82.5 10.5L82.5 14"/>
+    <filter id="halo" x="-20%" y="-90%" width="140%" height="280%"><feGaussianBlur stdDeviation="1.6"/></filter>
+    <filter id="glow" x="-10%" y="-40%" width="120%" height="180%"><feGaussianBlur stdDeviation="0.45"/></filter>
+  </defs>
+  <g fill="none" stroke-linecap="square" stroke-linejoin="miter">
+    <use xlink:href="#vw" href="#vw" stroke="#ff2e3e" stroke-opacity="0.10" stroke-width="4.75" filter="url(#halo)"/>
+    <use xlink:href="#vw" href="#vw" stroke="#ff2e3e" stroke-opacity="0.30" stroke-width="2.09" filter="url(#glow)"/>
+    <use xlink:href="#vw" href="#vw" stroke="#e3162b" stroke-width="1.15"/>
+  </g>
+</svg>
