@@ -204,7 +204,7 @@ async fn confirm_submission(
     data: &[u8],
     lookup: impl Future<Output = Result<RawTransaction, tonic::Status>>,
 ) -> Result<(), Error> {
-    if response.error_code == 0 {
+    if response.error_code == 0 || already_pending(&response.error_message) {
         return Ok(());
     }
     if let Ok(Ok(known)) = tokio::time::timeout(Duration::from_secs(5), lookup).await
@@ -218,4 +218,9 @@ async fn confirm_submission(
         code: response.error_code,
         message: response.error_message,
     })
+}
+
+fn already_pending(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("already") && message.contains("mempool")
 }

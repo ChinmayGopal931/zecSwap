@@ -42,7 +42,7 @@ ZECSWAP_SIM_SEEDS=0..20000 ZECSWAP_SIM_RUNS=forward,reverse,deposits,guards,zcas
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_RUNS=forward cargo test -p zecswap-sim shrink -- --exact --ignored --nocapture   # a failing seed's plan made as simple as still fails the same way (Testing, Shrinking), kept beside the hunts with the command that replays it; ZECSWAP_SIM_SHRINK=1 has a hunt do so for the first seed of each new way of failing
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_TRACE=1 cargo test -p zecswap-sim story -- --exact --ignored --nocapture   # one seed's plan, verdict and every event (reverse_story for its reverse swap, deposit_story for its deposits, zcash_story for its Zcash wallet, guard_story for its relayer, cli_story for its command-line wallet)
 ZECSWAP_SIM_SEEDS=0..300 cargo test -p zecswap-sim survey -- --exact --ignored --nocapture   # one line a seed: what was planned, how it ended (reverse_survey, deposit_survey, zcash_survey, guard_survey and cli_survey likewise); ZECSWAP_SIM_DIGEST=1 adds a digest of each seed's plan, verdict and whole trace
-scripts/sim-mutants.py 0..150                           # breaks 166 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
+scripts/sim-mutants.py 0..150                           # breaks 167 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
 ZECSWAP_SIM_WORKERS=2 scripts/sim-mutants.py 0..150      # the same lines in the same order, two mutants at once, each in its own copy of the checkout and its target under target/sim-mutants (copy-on-write clones on APFS, which cargo takes as fresh; reflinks or whole copies elsewhere), removed at the end; the workers share CARGO_BUILD_JOBS and ZECSWAP_SIM_THREADS, so each costs a build's and a survey's memory, and on disk only what its builds change (a clone of a 3 GB target costs next to nothing until then); with incremental builds it no longer pays on ten cores, where eight relayer mutants took 231 s on two copies and 267 s on three against 140 s in place
 cargo clippy --workspace --all-targets; cargo fmt --all
 (cd contracts && forge test)                            # FOUNDRY_DISABLE_NIGHTLY_WARNING=1 hides the nightly banner
@@ -150,7 +150,10 @@ No hand-written example tests (Conventions). These stand in for them:
   up, answers late, cuts a stream of blocks, stalls a call three ways (never answers, goes silent,
   trickles bytes), names a tip a block or two behind, answers a young wallet's step back with the
   tree state of another height, loses its answer to a broadcast, answers a
-  repeat with an error or with none, or serves another network, and a wallet killed and reopened.
+  repeat with an error or with none, refuses a repeat of a transaction still in its mempool as
+  Zebra words it (`-1`, "transaction already exists in mempool") and then finds no pending
+  transaction when looked up (`pool_blind`, a quarter of seeds, as testnet's server does), or
+  serves another network, and a wallet killed and reopened.
   Most wallets start with some history (a burst of blocks carrying other users' notes); one in
   eighty is fresh, one in eighty is served by two lightwalletds in turn, one of them two blocks
   behind, with a fresh wallet and no reorgs, and one in eighty watches a joint account whose
@@ -412,7 +415,8 @@ No hand-written example tests (Conventions). These stand in for them:
   address, a proved payment's hold, its own notes first, its lapse, its release and its giving back,
   the confirmation depth, expiry and its stop before an upgrade, receipts only once mined, the
   inventory's seed and the seed's account, lightwalletd's two deadlines, its network, the look-up
-  behind a refused broadcast, an orphaned answer and a refusal's code, stepping a young wallet back
+  behind a refused broadcast, an orphaned answer, a refusal's code and a repeat refused as already
+  in the mempool, stepping a young wallet back
   to its first checkpoint, and only there, a second tip under the wallet's birthday, and the
   signer's receiver, fee cap, least amount, readable ciphertext and note commitment; the alerts, the
   private one and the queue's never raised, the private one with no send dropped or only at the next
