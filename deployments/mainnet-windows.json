@@ -13,7 +13,9 @@
   "maker": "0x4370eEaa6bEcf1dAeF21Deeb0379Eb7f6CaEf7eF",
   "relayer": "0xcBcb5f57C79C88a0E4BB450289dE2088958A017F",
   "replaces": "0x4708D7d36992b7e33Ad97a1ab0A31c3ac6C4fe6D",
-  "status": "live",
+  "status": "retired",
   "vaultLogic": "0x99DE0d481AdDb39D020bd61DB741720601FF9697",
-  "etherscan": "source verified on Etherscan (2026-11-01); the vault logic by matching bytecode"
+  "etherscan": "source verified on Etherscan (2026-11-01); the vault logic by matching bytecode",
+  "retiredAt": "2026-11-30T00:09:20Z",
+  "replacedBy": "0x5c02d1b77993ff53d65fe55e181957f2f9aa2a55"
 }
