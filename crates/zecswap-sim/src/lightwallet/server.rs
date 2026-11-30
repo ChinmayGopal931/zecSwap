@@ -23,7 +23,7 @@ use zcash_client_backend::proto::service::{
 use zcash_protocol::consensus::NetworkType;
 use zecswap_chain::zcash::Lightwalletd;
 
-use super::ledger::{Ledger, Outcome};
+use super::ledger::{Ledger, Outcome, Refused};
 use crate::seed::Seed;
 
 pub const CALL: u64 = 120;
@@ -46,6 +46,7 @@ pub struct Service {
     pub backwards: bool,
     pub another: bool,
     pub quiet: bool,
+    pub pool_blind: bool,
 }
 
 impl Service {
@@ -61,6 +62,7 @@ impl Service {
         backwards: false,
         another: false,
         quiet: true,
+        pool_blind: false,
     };
 }
 
@@ -419,7 +421,8 @@ impl Server {
             }
             "SendTransaction" => {
                 let raw = RawTransaction::decode(body).map_err(malformed)?;
-                let outcome = self.ledger.accept(&raw.data, self.service.quiet);
+                let quiet = self.service.quiet && !self.service.pool_blind;
+                let outcome = self.ledger.accept(&raw.data, quiet);
                 if self.rolls("lwd-deaf", call, self.service.deaf) {
                     self.ledger
                         .note("lightwalletd lost its answer to the broadcast".into());
@@ -427,6 +430,10 @@ impl Server {
                 }
                 Ok(vec![frame(&match outcome {
                     Outcome::Took => Sent::default(),
+                    Outcome::Refused(Refused::InThePool) if self.service.pool_blind => Sent {
+                        error_code: -1,
+                        error_message: "transaction already exists in mempool".into(),
+                    },
                     Outcome::Refused(why) => Sent {
                         error_code: why.code(),
                         error_message: format!("{why:?}"),
@@ -437,6 +444,7 @@ impl Server {
                 let filter = TxFilter::decode(body).map_err(malformed)?;
                 let txid: [u8; 32] = filter.hash.try_into().map_err(|_| (NOT_FOUND, "unknown"))?;
                 let held = self.ledger.holds(&txid);
+                let held = held.filter(|(_, mined)| mined.is_some() || !self.service.pool_blind);
                 let held = held.map(|(data, mined)| (data, mined.map_or(0, u64::from)));
                 let orphan = self.ledger.orphan(&txid).map(|data| (data, u64::MAX));
                 let (data, height) = held.or(orphan).ok_or((NOT_FOUND, "unknown"))?;

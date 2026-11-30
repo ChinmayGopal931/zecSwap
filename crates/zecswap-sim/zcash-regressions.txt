@@ -22,7 +22,7 @@
 86 catches a young wallet wedged by a reorg, and a wallet alert on any reorg
 90 catches a payment proved ahead and not held, and a payment sent after its hold ran out
 94 catches a payment proved ahead and not held, a held payment not proved again from its notes, and the wallet's account made twice
-107 catches a refused broadcast not looked up
+107 catches a repeat refused as already in the mempool
 112 catches a payment proved ahead and not held, and a failed payment keeping its notes
 121 catches a second tip under the wallet's birthday
 125 catches a payment proved ahead and not held, a payment sent after its hold ran out, and a silent call with no deadline

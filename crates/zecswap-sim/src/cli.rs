@@ -270,6 +270,7 @@ impl Plan {
                 backwards: false,
                 another: false,
                 quiet: roll("lwd-quiet", 2) == 0,
+                pool_blind: roll("lwd-pool-blind", 4) == 0,
             },
             funds: match roll("funds", 10) {
                 0..5 => Funds::One,

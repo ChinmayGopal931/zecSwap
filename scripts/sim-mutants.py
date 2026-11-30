@@ -611,8 +611,15 @@ MUTANTS = {
     "any-answer-taken-for-accepted": (ZCASH, [
         (
             LIGHTWALLETD,
-            "    if response.error_code == 0 {\n        return Ok(());\n    }\n    if let Ok(Ok(known))",
+            "    if response.error_code == 0 || already_pending(&response.error_message) {\n        return Ok(());\n    }\n    if let Ok(Ok(known))",
             "    if response.error_code == 0 || !response.error_message.is_empty() {\n        return Ok(());\n    }\n    if let Ok(Ok(known))",
+        ),
+    ]),
+    "pending-repeat-refused": (ZCASH, [
+        (
+            LIGHTWALLETD,
+            "    if response.error_code == 0 || already_pending(&response.error_message) {\n",
+            "    if response.error_code == 0 {\n",
         ),
     ]),
     "sweep-signed-to-any-receiver": (ZCASH, [

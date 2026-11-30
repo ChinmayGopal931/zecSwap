@@ -275,6 +275,7 @@ impl Plan {
                 backwards: roll("lwd-backwards", 80) == 0,
                 another: roll("lwd-another", 40) == 0,
                 quiet: roll("lwd-quiet", 2) == 0,
+                pool_blind: roll("lwd-pool-blind", 4) == 0,
             },
             confirmations: [1, 1, 2, 3, 3, 10][roll("confirmations", 6) as usize],
             poll: seed.between("zcash-poll", 0, 20, 80),

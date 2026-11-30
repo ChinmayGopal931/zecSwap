@@ -507,7 +507,7 @@ impl Shrinks for lightwallet::Plan {
         });
         each!(steps, plan => plan.service, lightwallet::Service {
             calms: [errors, cuts, deaf, hangups, misplaces],
-            also: [slow, stalls, lags, backwards, another, quiet],
+            also: [slow, stalls, lags, backwards, another, quiet, pool_blind],
             apart: [],
         });
         steps.out
@@ -666,7 +666,7 @@ impl Shrinks for cli::Plan {
         });
         each!(steps, plan => plan.lightwalletd, lightwallet::Service {
             calms: [errors, cuts, deaf, hangups, misplaces],
-            also: [slow, stalls, lags, backwards, another, quiet],
+            also: [slow, stalls, lags, backwards, another, quiet, pool_blind],
             apart: [],
         });
         steps.out
