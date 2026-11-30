@@ -8,7 +8,8 @@ use zecswap_chain::evm::judge::{self, Refusal};
 use zecswap_chain::evm::{OnChainSwap, Settlement, Stage, reverse_funding_calls, reverse_swap_id};
 use zecswap_chain::zcash::{AccountUuid, Lightwalletd, Wallet};
 use zecswap_core::{
-    Domain, JointAccount, Payout, SpendKey, SwapContext, Terms, UserSwapKeys, derive_user_keys,
+    Domain, JointAccount, Payout, ReverseOpen, SpendKey, SwapContext, Terms, UserSwapKeys,
+    derive_user_keys,
 };
 use zecswap_railgun::Keys as RailgunKeys;
 use zeroize::Zeroizing;
@@ -65,6 +66,10 @@ impl ReverseUser {
             token,
             max_fee,
         }
+    }
+
+    pub fn settlement(&self) -> &Settlement {
+        &self.settlement
     }
 
     pub async fn quote(&self, index: u32, units: u32) -> Result<ReverseSwap> {
@@ -138,6 +143,20 @@ impl ReverseUser {
     }
 
     pub async fn funding_calls(&self, swap: &ReverseSwap) -> Result<[(Address, Vec<u8>); 2]> {
+        let (terms, signature) = self.funding(swap).await?;
+        Ok(reverse_funding_calls(
+            swap.quote.terms.contract,
+            &terms,
+            &signature,
+        ))
+    }
+
+    pub async fn funded(&self, swap: &ReverseSwap) -> Result<bool> {
+        let terms = self.terms(swap)?;
+        Ok(self.settlement.swap(swap.swap_id, &terms).await?.is_some())
+    }
+
+    pub async fn funding(&self, swap: &ReverseSwap) -> Result<(ReverseOpen, [u8; 65])> {
         self.verify_quote(swap).await?;
         ensure!(
             self.settlement
@@ -156,11 +175,7 @@ impl ReverseUser {
         let keys = self.keys(swap.index)?;
         let terms = swap.quote.open(keys.share.public());
         let signature = keys.auth.sign(&self.domain(swap).open_reverse(&terms));
-        Ok(reverse_funding_calls(
-            swap.quote.terms.contract,
-            &terms,
-            &signature,
-        ))
+        Ok((terms, signature))
     }
 
     pub async fn ready(
