@@ -1,6 +1,9 @@
 pub mod deposit;
+pub mod reverse;
+pub mod show;
 pub mod store;
 pub mod swap;
+pub mod wallet;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +19,22 @@ use crate::store::Store;
 use crate::store::Touch;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(20);
+const NEXT_INDEX: &str = "next-swap-index.json";
+pub const ACCOUNT_NAME: &str = "zecswap-cli";
+pub const FIRST_INDEX: u32 = 1 << 30;
+
+pub fn take_index(store: &Store) -> Result<u32> {
+    let index = store
+        .load::<u32>(NEXT_INDEX)?
+        .unwrap_or(FIRST_INDEX)
+        .max(FIRST_INDEX);
+    store.save(NEXT_INDEX, &(index + 1))?;
+    Ok(index)
+}
+
+pub fn number(index: u32) -> u32 {
+    index.checked_sub(FIRST_INDEX).unwrap_or(index)
+}
 
 pub struct Session {
     pub network: Network,
@@ -55,9 +74,12 @@ impl Session {
 
     pub fn pay_all(&mut self, payments: &[(ZcashAddress, u64)]) -> Result<TxId> {
         let network = self.wallet.network();
-        let usk =
-            UnifiedSpendingKey::from_seed(&network, &self.store.seed()?, zip32::AccountId::ZERO)
-                .map_err(|e| anyhow::anyhow!("deriving the spending key: {e:?}"))?;
+        let usk = UnifiedSpendingKey::from_seed(
+            &network,
+            &self.store.seed()?.zcash,
+            zip32::AccountId::ZERO,
+        )
+        .map_err(|e| anyhow::anyhow!("deriving the spending key: {e:?}"))?;
         let account = self.account()?;
         Ok(self.wallet.pay(&self.prover, account, &usk, payments)?)
     }

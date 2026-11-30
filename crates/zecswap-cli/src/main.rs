@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use alloy_primitives::Address;
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
-use zcash_address::ZcashAddress;
+use clap::{Args, Parser, Subcommand};
 use zecswap_api::Network;
+use zecswap_chain::evm::PrivateKeySigner;
 use zecswap_chain::zcash::{Prover, Wallet, connect};
 use zecswap_cli::store::Store;
-use zecswap_cli::{Session, deposit, swap};
+use zecswap_cli::{Session, deposit, reverse, show, swap, wallet};
 
 #[derive(Parser)]
 #[command(about = "Test client for ZecSwap: a seed wallet plus the user side of a swap")]
@@ -25,16 +25,35 @@ struct Cli {
         global = true
     )]
     data_dir: PathBuf,
+    /// Prints one JSON document on stdout, and an error as {"error": …}; progress goes to stderr.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Creates the wallet with a fresh seed and one account born at the chain tip.
-    Init,
-    /// Syncs, then prints the account's address and balance.
-    Status,
+    /// Creates the wallet: 24 new recovery words and one account born at the chain tip. With
+    /// `--restore`, reads words on stdin instead, as Veylor or this CLI wrote them, and finds the
+    /// same ZEC, Railgun wallet and deposit addresses.
+    Init {
+        /// Restores from recovery words typed on stdin, scanning from `--birthday`.
+        #[arg(long, requires = "birthday")]
+        restore: bool,
+        /// The first block to scan: the height the wallet was made at, or any before its first
+        /// payment.
+        #[arg(long, requires = "restore")]
+        birthday: Option<u32>,
+    },
+    /// Prints the wallet's 24 recovery words. Anyone who sees them can spend everything.
+    Backup,
+    /// Syncs, then prints the account's address and balance, and, given the deposit settings,
+    /// what waits at this seed's deposit addresses to be shielded.
+    Status {
+        #[command(flatten)]
+        deposits: DepositArgs,
+    },
     /// Pays `zatoshis` to `address`.
     Send { address: String, zatoshis: u64 },
     /// Pays each `address=zatoshis` in one transaction, so a single note funds them all.
@@ -42,28 +61,25 @@ enum Command {
         #[arg(required = true)]
         payments: Vec<String>,
     },
-    /// Runs the user side of a swap against a maker, resuming an unfinished one. It pays the
-    /// account whose key is in `USER_PRIVATE_KEY`, or with `--relayer`, this seed's Railgun
-    /// wallet.
+    /// Shows a payment link and QR code for this wallet's address, then waits until a payment
+    /// arrives and is spendable.
+    Receive {
+        /// The ZEC to ask for, as in 0.25.
+        #[arg(long)]
+        amount: Option<String>,
+        /// Shows the link and stops, without waiting.
+        #[arg(long)]
+        no_wait: bool,
+        /// Also writes the QR code to this SVG file.
+        #[arg(long)]
+        qr: Option<PathBuf>,
+    },
+    /// Runs the user side of a swap of ZEC for USDC against a maker, resuming an unfinished one.
+    /// It pays the account whose key is in `USER_PRIVATE_KEY`, or with `--relayer`, this seed's
+    /// Railgun wallet.
     Swap {
-        #[arg(
-            long,
-            env = "ZECSWAP_MAKER_URL",
-            default_value = "http://127.0.0.1:8787"
-        )]
-        maker: String,
-        /// The settlement chain's RPC.
-        #[arg(long, env = "EVM_RPC_URL")]
-        rpc: String,
-        #[arg(long, env = "ZECSWAP_CONTRACT")]
-        contract: Address,
-        #[arg(long, env = "ZECSWAP_TOKEN")]
-        token: Address,
-        #[arg(long, default_value_t = 1)]
-        units: u32,
-        /// Pay into Railgun, with this relayer sending the transactions.
-        #[arg(long, env = "ZECSWAP_RELAYER_URL")]
-        relayer: Option<String>,
+        #[command(flatten)]
+        swap: SwapArgs,
         /// The most the relayer may keep, in token base units.
         #[arg(long, default_value_t = 2_000_000)]
         max_fee: u128,
@@ -72,59 +88,170 @@ enum Command {
         #[arg(long, default_value_t = 500_000)]
         max_open_fee: u64,
     },
-    /// Shields this seed's deposit addresses' tokens into its Railgun wallet through a relayer,
-    /// resuming an unfinished shield, then shows the address to deposit to next.
-    Deposit {
-        #[arg(long, env = "ZECSWAP_RELAYER_URL")]
-        relayer: String,
-        /// The chain's RPC.
-        #[arg(long, env = "EVM_RPC_URL")]
-        rpc: String,
-        /// The Deposits contract.
-        #[arg(long, env = "ZECSWAP_DEPOSITS")]
-        contract: Address,
-        #[arg(long, env = "ZECSWAP_TOKEN")]
-        token: Address,
-        /// The most the relayer may keep, in token base units, before its percentage.
-        #[arg(long, default_value_t = 1_000_000)]
+    /// Runs the user side of a swap of USDC for ZEC against a maker, resuming an unfinished one.
+    /// The ZEC comes to this wallet's account, and a refund goes to this seed's Railgun wallet
+    /// through the relayer. The USDC comes from the account whose key is in `USER_PRIVATE_KEY`;
+    /// without one, the command prints the two calls that fund the swap, for another wallet to
+    /// send, and waits for them.
+    Reverse {
+        #[command(flatten)]
+        swap: SwapArgs,
+        /// The most the relayer may keep of a refund, in token base units.
+        #[arg(long, default_value_t = 2_000_000)]
         max_fee: u128,
-        /// The most the relayer may keep of a deposit besides, in basis points.
-        #[arg(long, default_value_t = 50)]
-        max_fee_bps: u32,
+        /// Asks for the USDC back as soon as the swap may be refunded.
+        #[arg(long, conflicts_with_all = ["quote", "status"])]
+        refund: bool,
+    },
+    /// Shields this seed's deposit addresses' tokens into its Railgun wallet through a relayer,
+    /// resuming an unfinished shield, then shows the address to deposit to next, with a payment
+    /// link and QR code.
+    Deposit {
+        #[command(flatten)]
+        deposits: DepositArgs,
+        /// Waits at the address shown until tokens arrive, then shields them.
+        #[arg(long)]
+        wait: bool,
+        /// The USDC to ask for in the link, as in 25.5.
+        #[arg(long)]
+        amount: Option<String>,
+        /// Also writes the QR code to this SVG file.
+        #[arg(long)]
+        qr: Option<PathBuf>,
     },
 }
 
+#[derive(Args)]
+struct SwapArgs {
+    #[arg(
+        long,
+        env = "ZECSWAP_MAKER_URL",
+        default_value = "http://127.0.0.1:8787"
+    )]
+    maker: String,
+    /// The settlement chain's RPC.
+    #[arg(long, env = "EVM_RPC_URL")]
+    rpc: String,
+    #[arg(long, env = "ZECSWAP_CONTRACT")]
+    contract: Address,
+    #[arg(long, env = "ZECSWAP_TOKEN")]
+    token: Address,
+    #[arg(long, default_value_t = 1)]
+    units: u32,
+    /// Pay into Railgun, with this relayer sending the transactions. A reverse swap needs one:
+    /// its ready and refund go through it.
+    #[arg(long, env = "ZECSWAP_RELAYER_URL")]
+    relayer: Option<String>,
+    /// Shows the maker's terms for a new swap and stops: nothing is accepted or paid.
+    #[arg(long, conflicts_with = "status")]
+    quote: bool,
+    /// Shows where the saved swap stands and what comes next, and stops.
+    #[arg(long)]
+    status: bool,
+}
+
+#[derive(Args)]
+struct DepositArgs {
+    #[arg(long, env = "ZECSWAP_RELAYER_URL")]
+    relayer: Option<String>,
+    /// The chain's RPC.
+    #[arg(long, env = "EVM_RPC_URL")]
+    rpc: Option<String>,
+    /// The Deposits contract.
+    #[arg(long, env = "ZECSWAP_DEPOSITS")]
+    contract: Option<Address>,
+    #[arg(long, env = "ZECSWAP_TOKEN")]
+    token: Option<Address>,
+    /// The most the relayer may keep, in token base units, before its percentage.
+    #[arg(long, default_value_t = 1_000_000)]
+    max_fee: u128,
+    /// The most the relayer may keep of a deposit besides, in basis points.
+    #[arg(long, default_value_t = 50)]
+    max_fee_bps: u32,
+}
+
+impl DepositArgs {
+    fn settings(self) -> Result<deposit::DepositArgs> {
+        Ok(deposit::DepositArgs {
+            relayer: self
+                .relayer
+                .context("no relayer: give --relayer or ZECSWAP_RELAYER_URL")?,
+            rpc: self.rpc.context("no RPC: give --rpc or EVM_RPC_URL")?,
+            contract: self
+                .contract
+                .context("no Deposits contract: give --contract or ZECSWAP_DEPOSITS")?,
+            token: self
+                .token
+                .context("no token: give --token or ZECSWAP_TOKEN")?,
+            max_fee: self.max_fee,
+            max_fee_bps: self.max_fee_bps,
+        })
+    }
+
+    fn given(self) -> Option<deposit::DepositArgs> {
+        self.settings().ok()
+    }
+}
+
+impl SwapArgs {
+    fn mode(&self) -> swap::Mode {
+        match (self.quote, self.status) {
+            (true, _) => swap::Mode::Quote,
+            (_, true) => swap::Mode::Status,
+            _ => swap::Mode::Run,
+        }
+    }
+
+    fn settings(self) -> swap::Settings {
+        swap::Settings {
+            maker: self.maker,
+            rpc: self.rpc,
+            contract: self.contract,
+            token: self.token,
+            units: self.units,
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let cli = Cli::parse();
-    let network = cli.network;
-    std::fs::create_dir_all(&cli.data_dir)?;
-    if let Command::Deposit {
-        relayer,
-        rpc,
-        contract,
-        token,
-        max_fee,
-        max_fee_bps,
-    } = cli.command
-    {
-        let args = deposit::DepositArgs {
-            relayer,
-            rpc,
-            contract,
-            token,
-            max_fee,
-            max_fee_bps,
-        };
-        return deposit::run(&Store::new(&cli.data_dir), network, args).await;
+    let json = cli.json;
+    if let Err(e) = run(cli).await {
+        match json {
+            true => println!("{}", serde_json::json!({ "error": format!("{e:#}") })),
+            false => eprintln!("Error: {e:#}"),
+        }
+        std::process::exit(1);
     }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let (network, json) = (cli.network, cli.json);
+    std::fs::create_dir_all(&cli.data_dir)?;
+    let store = Store::new(&cli.data_dir);
+    let command = match cli.command {
+        Command::Backup => return show::out(json, wallet::backup(&store)?),
+        Command::Deposit {
+            deposits,
+            wait,
+            amount,
+            qr,
+        } => {
+            let ask = show::Ask { amount, wait, qr };
+            let shown = deposit::run(&store, network, deposits.settings()?, ask, json).await?;
+            return show::out(json, shown);
+        }
+        command => command,
+    };
     let lightwalletd = cli.lightwalletd.as_deref();
     let mut ctx = Session {
         network,
-        store: Store::new(&cli.data_dir),
+        store,
         wallet: Wallet::open(cli.data_dir.join("wallet.sqlite"), network.zcash())?,
         client: connect(lightwalletd.unwrap_or(network.lightwalletd()))
             .await
@@ -132,88 +259,91 @@ async fn main() -> Result<()> {
         prover: Arc::new(Prover::default()),
     };
 
-    match cli.command {
-        Command::Init => init(&mut ctx).await,
-        Command::Status => status(&mut ctx).await,
-        Command::Send { address, zatoshis } => send(&mut ctx, &address, zatoshis).await,
-        Command::SendMany { payments } => send_many(&mut ctx, &payments).await,
+    match command {
+        Command::Init { birthday, .. } => show::out(json, wallet::init(&mut ctx, birthday).await?),
+        Command::Status { deposits } => {
+            show::out(json, wallet::status(&mut ctx, deposits.given()).await?)
+        }
+        Command::Send { address, zatoshis } => {
+            show::out(json, wallet::send(&mut ctx, &[(address, zatoshis)]).await?)
+        }
+        Command::SendMany { payments } => {
+            let payments = payments
+                .iter()
+                .map(|payment| {
+                    let (address, zatoshis) = payment
+                        .split_once('=')
+                        .with_context(|| format!("{payment} is not address=zatoshis"))?;
+                    let zatoshis = zatoshis.parse().context("parsing zatoshis")?;
+                    Ok((address.to_owned(), zatoshis))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            show::out(json, wallet::send(&mut ctx, &payments).await?)
+        }
+        Command::Receive {
+            amount,
+            no_wait,
+            qr,
+        } => {
+            let ask = show::Ask {
+                amount,
+                wait: !no_wait,
+                qr,
+            };
+            show::out(json, wallet::receive(&mut ctx, ask, json).await?)
+        }
         Command::Swap {
-            maker,
-            rpc,
-            contract,
-            token,
-            units,
-            relayer,
+            swap,
             max_fee,
             max_open_fee,
         } => {
-            let payee = match relayer {
+            let mode = swap.mode();
+            let payee = match swap.relayer.clone() {
                 Some(relayer) => swap::Payee::Railgun { relayer, max_fee },
-                None => swap::Payee::Account(
-                    std::env::var("USER_PRIVATE_KEY")
-                        .context("USER_PRIVATE_KEY is not set")?
-                        .parse()
-                        .context("USER_PRIVATE_KEY")?,
-                ),
+                None if matches!(mode, swap::Mode::Run) => swap::Payee::Account(user_key()?),
+                None => swap::Payee::Watching,
             };
             let args = swap::SwapArgs {
-                maker,
-                rpc,
-                contract,
-                token,
-                units,
+                settings: swap.settings(),
                 payee,
                 max_open_fee,
             };
-            swap::run(&mut ctx, args).await
+            show::out(json, swap::run(&mut ctx, args, mode).await?)
         }
-        Command::Deposit { .. } => unreachable!(),
+        Command::Reverse {
+            swap,
+            max_fee,
+            refund,
+        } => {
+            let mode = match (refund, swap.mode()) {
+                (true, _) => reverse::Mode::Refund,
+                (_, swap::Mode::Quote) => reverse::Mode::Quote,
+                (_, swap::Mode::Status) => reverse::Mode::Status,
+                (_, swap::Mode::Run) => reverse::Mode::Run,
+            };
+            let relayer = swap
+                .relayer
+                .clone()
+                .context("a reverse swap needs a relayer: give --relayer or ZECSWAP_RELAYER_URL")?;
+            let funder = match std::env::var_os("USER_PRIVATE_KEY") {
+                Some(_) => Some(user_key()?),
+                None => None,
+            };
+            let args = reverse::ReverseArgs {
+                settings: swap.settings(),
+                relayer,
+                max_fee,
+                funder,
+            };
+            show::out(json, reverse::run(&mut ctx, args, mode, json).await?)
+        }
+        Command::Backup | Command::Deposit { .. } => unreachable!(),
     }
 }
 
-async fn init(ctx: &mut Session) -> Result<()> {
-    let seed = ctx.store.create_seed()?;
-    let (account, _) = ctx
-        .wallet
-        .create_account(&mut ctx.client, &seed, "zecswap-cli")
-        .await?;
-    println!("address: {}", ctx.wallet.address(account)?);
-    Ok(())
-}
-
-async fn status(ctx: &mut Session) -> Result<()> {
-    ctx.sync().await?;
-    let account = ctx.account()?;
-    let funds = ctx.wallet.funds(account)?;
-    println!("address:   {}", ctx.wallet.address(account)?);
-    println!("total:     {} zat", funds.total);
-    println!("spendable: {} zat", funds.spendable);
-    Ok(())
-}
-
-async fn send(ctx: &mut Session, address: &str, zatoshis: u64) -> Result<()> {
-    let to: ZcashAddress = address.parse().context("parsing the recipient")?;
-    ctx.sync().await?;
-    let txid = ctx.pay(&to, zatoshis)?;
-    ctx.broadcast(txid).await?;
-    println!("sent: {txid}");
-    Ok(())
-}
-
-async fn send_many(ctx: &mut Session, payments: &[String]) -> Result<()> {
-    let payments = payments
-        .iter()
-        .map(|payment| {
-            let (address, zatoshis) = payment
-                .split_once('=')
-                .with_context(|| format!("{payment} is not address=zatoshis"))?;
-            let to: ZcashAddress = address.parse().context("parsing a recipient")?;
-            Ok((to, zatoshis.parse().context("parsing zatoshis")?))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    ctx.sync().await?;
-    let txid = ctx.pay_all(&payments)?;
-    ctx.broadcast(txid).await?;
-    println!("sent: {txid}");
-    Ok(())
+fn user_key() -> Result<PrivateKeySigner> {
+    std::env::var("USER_PRIVATE_KEY")
+        .context("USER_PRIVATE_KEY is not set")?
+        .parse()
+        .context("USER_PRIVATE_KEY")
 }
