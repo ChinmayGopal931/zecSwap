@@ -1,4 +1,13 @@
-# ZecSwap
+<p align="center">
+  <a href="https://veylor.cash">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/veylor-wordmark-dark.svg">
+      <img src="docs/images/veylor-wordmark-light.svg" alt="Veylor" width="340">
+    </picture>
+  </a>
+</p>
+
+<h1 align="center">ZecSwap</h1>
 
 Swap shielded ZEC for USDC on Ethereum, and back, without trusting the other side. Your ZEC never
 leaves Zcash's shielded pool, your USDC lands in your private [Railgun](https://railgun.org)
