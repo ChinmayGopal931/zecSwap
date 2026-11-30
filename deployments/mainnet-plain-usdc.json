@@ -40,5 +40,6 @@
       "gasUsed": 95192,
       "step": "deposit, through Flashbots Protect"
     }
-  ]
+  ],
+  "etherscan": "source verified on Etherscan (2026-11-30) for the contract and its vault logic"
 }
