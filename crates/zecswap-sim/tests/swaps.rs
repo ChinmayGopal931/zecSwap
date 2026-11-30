@@ -79,7 +79,7 @@ where
 
 fn replays<P: Debug + Send, E: Debug + Send>(
     run: fn(u64) -> Report<P, E>,
-    some: std::ops::Range<u64>,
+    some: impl IntoIterator<Item = u64>,
 ) {
     let twice = |seed| (run(seed), run(seed));
     spread(
@@ -358,6 +358,27 @@ fn a_relayer_asked_nothing_wrong_serves_each_request() {
 }
 
 #[test]
+fn overlapping_relayer_requests_settle_once() {
+    let schedules = seeds("ZECSWAP_SIM_SEEDS", 0..24);
+    assert!(!schedules.is_empty(), "no relayer schedules selected");
+    spread(
+        &schedules,
+        |seed| guards::run_with(seed, guards::Plan::overlapping(seed)),
+        |report| {
+            let ended = report.ended.as_ref().expect("a tally");
+            assert!(
+                report.failures.is_empty()
+                    && ended.landed == 2
+                    && ended.reverted == 0
+                    && ended.refused > 0,
+                "{}",
+                report.story()
+            );
+        },
+    );
+}
+
+#[test]
 fn every_guard_seed_keeps_the_invariants() {
     hold(&seeds("ZECSWAP_SIM_SEEDS", 0..24), guards::run);
 }
@@ -441,15 +462,14 @@ fn a_cli_seed_replays_to_the_same_trace() {
 
 #[test]
 fn reverse_wallet_recovers_on_the_canonical_chains() {
-    hold(
-        &seeds("ZECSWAP_SIM_SEEDS", [0, 85, 170, 255]),
-        reverse::recovery::run,
-    );
+    let schedules = seeds("ZECSWAP_SIM_SEEDS", 0..reverse::recovery::SCHEDULES);
+    assert!(!schedules.is_empty(), "no recovery schedules selected");
+    hold(&schedules, reverse::recovery::run);
 }
 
 #[test]
 fn a_reverse_wallet_recovery_replays() {
-    replays(reverse::recovery::run, 0..2);
+    replays(reverse::recovery::run, [0, 1, 15, 292, 293]);
 }
 
 #[test]
@@ -460,7 +480,11 @@ fn reverse_wallet_recovers_after_a_completed_subtree_changes() {
             && report
                 .trace
                 .iter()
-                .any(|line| line == "reorg replaced a completed subtree root"),
+                .any(|line| line == "reorg replaced a completed subtree root")
+            && report
+                .trace
+                .iter()
+                .any(|line| line == "inconsistent subtree roots blocked ready"),
         "{}",
         report.story()
     );

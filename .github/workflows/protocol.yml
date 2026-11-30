@@ -1,0 +1,55 @@
+name: Protocol checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    name: Wallets and protocol simulation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@82dee4ba654bd2146511f85f0d013af94670c4de
+        with:
+          version: v1.10.1
+          cache: false
+      - run: forge build --root contracts
+      - run: cargo test --locked --workspace --no-run
+      - name: Run the workspace and all reverse recovery schedules
+        run: |
+          log="$RUNNER_TEMP/workspace-tests.log"
+          if ! cargo test --locked --workspace > "$log" 2>&1; then
+            grep -E '^test [[:alnum:]_:]+ \.\.\. FAILED$|^test result: FAILED' "$log" || true
+            echo "::error::Workspace tests failed. Rerun cargo test --locked --workspace locally for the full trace."
+            exit 1
+          fi
+          grep '^test result:' "$log"
+
+  contracts:
+    name: Contract invariants and Rust vectors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@82dee4ba654bd2146511f85f0d013af94670c4de
+        with:
+          version: v1.10.1
+          cache: false
+      - run: forge test --root contracts --no-match-path 'test/{fork,ffi}/*'
+      - run: cargo build --locked --release -p zecswap-core --example evm_vectors
+      - run: forge test --root contracts --match-path 'test/ffi/*'
+        env:
+          FOUNDRY_PROFILE: ffi

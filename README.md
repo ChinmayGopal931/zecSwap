@@ -118,10 +118,16 @@ You need Rust (pinned in `rust-toolchain.toml`) and [Foundry](https://getfoundry
 (cd contracts && forge build && forge test)   # build the contracts, then their stateful invariants and known answers
 cargo test --workspace                        # the swap and deposit simulation, the audit's cases, and known answers from Railgun's engine, ethers and the RFC
 ZECSWAP_SIM_SEEDS=0..2000 cargo test -p zecswap-sim every_   # hunt: each seed is one whole swap each way, a wallet's deposits and a Zcash wallet's errands, under its own faults
-ZECSWAP_SIM_SEEDS=0..256 cargo test -p zecswap-sim --test swaps reverse_wallet_recovers_on_the_canonical_chains -- --exact   # every reverse wallet recovery schedule, including mined Zcash sweeps
+cargo test --locked -p zecswap-sim --test swaps reverse_wallet_recovers_on_the_canonical_chains -- --exact   # all 320 reverse wallet recovery schedules
+cargo test --locked -p zecswap-sim --test swaps overlapping_relayer_requests_settle_once -- --exact   # all 24 order, retry and restart combinations
 cargo build --release -p zecswap-core --example evm_vectors
 (cd contracts && FOUNDRY_PROFILE=ffi forge test)   # Pallas.sol fuzzed against the Rust implementation
 ```
+
+Pull requests run the locked Rust workspace, the contract invariants and the Rust/Solidity
+differential tests. The recovery campaign checks both chains through claim or refund and a mined
+Zcash sweep. The relayer campaign checks which transfers settle when requests overlap. Both
+campaigns use simulated services. Set `ZECSWAP_SIM_SEEDS` to a single seed to replay a case.
 
 A testnet wallet, to try the user's side:
 

@@ -18,7 +18,7 @@ use tonic::transport::Endpoint;
 use zcash_client_backend::proto::service::compact_tx_streamer_client::CompactTxStreamerClient;
 use zcash_client_backend::proto::service::{
     BlockId, BlockRange, GetSubtreeRootsArg, LightdInfo, RawTransaction, SendResponse as Sent,
-    ShieldedProtocol, TxFilter,
+    ShieldedProtocol, SubtreeRoot, TxFilter,
 };
 use zcash_protocol::consensus::NetworkType;
 use zecswap_chain::zcash::Lightwalletd;
@@ -68,6 +68,7 @@ impl Service {
 
 pub struct Server {
     ledger: Ledger,
+    cached_roots: Option<(ValuePool, Vec<SubtreeRoot>)>,
     seed: Seed,
     service: Service,
     clears: Instant,
@@ -122,9 +123,21 @@ async fn read(mut body: RecvStream) -> Option<Bytes> {
 
 impl Server {
     pub fn new(ledger: Ledger, seed: Seed, service: Service, clears: Instant) -> Rc<Self> {
-        let told = ledger.tip();
+        Rc::new(Self::build(ledger, seed, service, clears))
+    }
+
+    pub fn with_cached_roots(&self, pool: ValuePool, roots: Vec<SubtreeRoot>) -> Rc<Self> {
         Rc::new(Self {
+            cached_roots: Some((pool, roots)),
+            ..Self::build(self.ledger.clone(), self.seed, self.service, self.clears)
+        })
+    }
+
+    fn build(ledger: Ledger, seed: Seed, service: Service, clears: Instant) -> Self {
+        let told = ledger.tip();
+        Self {
             ledger,
+            cached_roots: None,
             seed,
             service,
             clears,
@@ -137,7 +150,7 @@ impl Server {
             stated: Cell::new(false),
             misplaced: Cell::new(0),
             failures: RefCell::default(),
-        })
+        }
     }
 
     pub fn told(&self) -> (u32, [u8; 32]) {
@@ -416,6 +429,15 @@ impl Server {
                     ShieldedProtocol::Orchard => ValuePool::Orchard,
                     ShieldedProtocol::Ironwood => ValuePool::Ironwood,
                 };
+                if let Some((cached, roots)) = &self.cached_roots
+                    && *cached == pool
+                {
+                    return Ok(roots
+                        .iter()
+                        .skip(asked.start_index as usize)
+                        .map(frame)
+                        .collect());
+                }
                 let roots = self.ledger.shard_roots(pool, asked.start_index);
                 Ok(roots.iter().map(frame).collect())
             }

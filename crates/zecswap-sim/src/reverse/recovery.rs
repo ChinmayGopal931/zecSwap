@@ -20,34 +20,49 @@ use crate::lightwallet::ledger::{Ledger, Sky};
 use crate::lightwallet::server::{Server, Service};
 use crate::lightwallet::{PROVER, Scratch, unified};
 use crate::maker::Escrow;
+use crate::node::SLOT;
 use crate::relayer::Errand;
 use crate::run::{Report, paused, shielded_to, ticks};
 use crate::seed::Seed;
-use crate::world::EPOCH;
+use crate::world::{EPOCH, wall};
 
 const NETWORK: Network = Network::TestNetwork;
 const STATE: &str = "reverse.json";
+pub const SCHEDULES: u64 = 320;
 
 #[derive(Clone, Debug)]
 pub struct Schedule {
     confirmations: NonZeroU32,
     depth: u32,
     dropped: bool,
-    restart_before_fork: bool,
+    restart_before_rescan: bool,
     after_nu7: bool,
     maker_saw_deposit: bool,
+    try_ready_before_fork: bool,
     units: u32,
+}
+
+impl Schedule {
+    fn signs_before_fork(&self) -> bool {
+        self.try_ready_before_fork && self.depth == self.confirmations.get()
+    }
 }
 
 pub fn run(seed: u64) -> Report<Schedule, Stage> {
     let s = Seed(seed);
+    let case = seed % SCHEDULES;
+    let (confirmations, maker_saw_deposit) = match case {
+        0..256 => (3 + ((case >> 4) % 8) as u32, case & 128 != 0),
+        _ => (2, case & 16 != 0),
+    };
     let schedule = Schedule {
-        confirmations: NonZeroU32::new(3 + ((seed >> 4) % 8) as u32).unwrap(),
-        depth: 1 + ((seed >> 2) % 2) as u32,
-        dropped: seed & 1 != 0,
-        restart_before_fork: seed & 2 != 0,
-        after_nu7: seed & 8 != 0,
-        maker_saw_deposit: seed & 128 != 0,
+        confirmations: NonZeroU32::new(confirmations).unwrap(),
+        depth: 1 + ((case >> 2) % 2) as u32,
+        dropped: case & 1 != 0,
+        restart_before_rescan: case & 2 != 0,
+        after_nu7: case & 8 != 0,
+        maker_saw_deposit,
+        try_ready_before_fork: case < 256 || case & 32 != 0,
         units: s.between("units", 0, 1, 4) as u32,
     };
     paused(seed, schedule, simulate)
@@ -108,6 +123,25 @@ impl Session {
                 |signed| store.save(STATE, signed),
             )
             .await
+    }
+
+    async fn refuse_stale_roots(&mut self, client: &mut Lightwalletd) -> Result<()> {
+        let error = self
+            .user
+            .ready(&mut self.swap, &mut self.wallet, client, self.joint, |_| {
+                anyhow::bail!("ready signed with inconsistent subtree roots")
+            })
+            .await
+            .expect_err("ready accepted inconsistent subtree roots");
+        let Some(zecswap_chain::Error::Wallet(reason)) = error.downcast_ref() else {
+            anyhow::bail!("unexpected sync error: {error:#}");
+        };
+        ensure!(
+            reason == "subtree roots still disagree after scanning the chain"
+                && self.swap.ready_signed_until.is_none(),
+            "unexpected result from cached subtree roots: {error:#}"
+        );
+        Ok(())
     }
 
     async fn short(&mut self, store: &Store) -> Result<()> {
@@ -248,7 +282,7 @@ async fn exercise(world: &World, plan: &Schedule, trace: &mut Vec<String>) -> Re
         .filter(|h| matches!(h.errand, Errand::Ready(_)))
         .count();
     ensure!(
-        readies == usize::from(!plan.dropped),
+        readies == usize::from(plan.signs_before_fork() || !plan.dropped),
         "relayer heard {readies} ready authorizations"
     );
     ensure!(
@@ -342,10 +376,16 @@ impl Recovery<'_> {
         for _ in 0..self.plan.depth {
             self.mine();
         }
-        session.short(&self.user.store).await?;
+        session.wallet.sync(&mut session.client).await?;
         ensure!(
             session.wallet.funds(account)?.total == total,
             "wallet missed the soon-to-be-replaced block"
+        );
+        let eligible = self.plan.depth == self.plan.confirmations.get();
+        ensure!(
+            session.wallet.funds(account)?.spendable == self.confirmed()
+                && (self.confirmed() == total) == eligible,
+            "wallet and ledger disagree at the ready threshold"
         );
         let block = self
             .ledger
@@ -374,12 +414,47 @@ impl Recovery<'_> {
             self.ledger
                 .reorg(u64::from(self.plan.depth), self.next_block_time())
         };
-        if !self.plan.restart_before_fork {
+        let signed_before_fork = self.plan.signs_before_fork();
+        if signed_before_fork {
+            session
+                .user
+                .ready(
+                    &mut session.swap,
+                    &mut session.wallet,
+                    &mut session.client,
+                    account,
+                    |signed| {
+                        self.user.store.save(STATE, signed)?;
+                        ensure!(
+                            self.world
+                                .relayer
+                                .heard()
+                                .iter()
+                                .all(|h| !matches!(h.errand, Errand::Ready(_))),
+                            "relayer received ready before its deadline was saved"
+                        );
+                        fork();
+                        Ok(())
+                    },
+                )
+                .await?;
+            trace.push("ready saved at the confirmation threshold before the reorg".into());
+        } else if self.plan.try_ready_before_fork {
+            session.short(&self.user.store).await?;
+        }
+        let signed_until = session.swap.ready_signed_until;
+        ensure!(
+            signed_until.is_some() == signed_before_fork,
+            "unexpected ready authorization"
+        );
+        if !signed_before_fork && !self.plan.restart_before_rescan {
             fork();
+        }
+        if !self.plan.restart_before_rescan {
             session.wallet.sync(&mut session.client).await?;
         }
         drop(session);
-        if self.plan.restart_before_fork {
+        if !signed_before_fork && self.plan.restart_before_rescan {
             fork();
         }
         let replacement = self
@@ -400,12 +475,12 @@ impl Recovery<'_> {
         }
         let mut resumed = self.open(1).await?;
         ensure!(
-            resumed.joint == account,
-            "restart imported a different joint account"
+            resumed.joint == account && resumed.swap.ready_signed_until == signed_until,
+            "restart lost the joint account or the ready deadline"
         );
         trace.push(format!(
             "wallet first saw the replacement chain {} restart",
-            if self.plan.restart_before_fork {
+            if self.plan.restart_before_rescan {
                 "after"
             } else {
                 "before"
@@ -415,28 +490,80 @@ impl Recovery<'_> {
             if self.confirmed() >= total {
                 break;
             }
-            resumed.short(&self.user.store).await?;
+            if !signed_before_fork {
+                resumed.short(&self.user.store).await?;
+            }
             self.mine();
         }
         let expected = if self.plan.dropped { first } else { total };
+        resumed.wallet.sync(&mut resumed.client).await?;
         ensure!(
-            self.confirmed() == expected,
-            "canonical deposit is {} instead of {expected}",
+            self.confirmed() == expected && resumed.wallet.funds(account)?.spendable == expected,
+            "wallet did not recover the canonical spendable deposit of {expected}, ledger holds {}",
             self.confirmed()
         );
+        let last_root_changed = new_roots.last().is_some_and(|last| {
+            original_roots
+                .get(new_roots.len() - 1)
+                .is_some_and(|old| old.root_hash != last.root_hash)
+        });
+        if !signed_before_fork && last_root_changed {
+            let stale = self
+                .server
+                .with_cached_roots(ValuePool::Ironwood, original_roots);
+            resumed.refuse_stale_roots(&mut stale.connect()).await?;
+            trace.push("inconsistent subtree roots blocked ready".into());
+        }
         ensure!(
             self.world
                 .relayer
                 .heard()
                 .iter()
-                .all(|h| !matches!(h.errand, Errand::Ready(_))),
-            "early ready reached the relayer"
+                .filter(|h| matches!(h.errand, Errand::Ready(_)))
+                .count()
+                == usize::from(signed_before_fork),
+            "unexpected number of ready requests after reopening"
         );
         Ok(resumed)
     }
 
     async fn refund(&self, session: &mut Session, escrow: &Escrow) -> Result<SpendKey> {
-        session.short(&self.user.store).await?;
+        if let Some(until) = session.swap.ready_signed_until {
+            let refusal = session
+                .user
+                .refund(&mut session.swap, |_| {
+                    anyhow::bail!("early refund persisted")
+                })
+                .await
+                .expect_err("refund accepted before the maker's window expired")
+                .to_string();
+            ensure!(
+                (refusal
+                    == format!(
+                        "a ready signed until {until} may still land; refund once the chain is past it"
+                    )
+                    || refusal
+                        == "a ready escrow is its maker's to claim until t1; refund it from t1")
+                    && !session.swap.refunding
+                    && self
+                        .world
+                        .relayer
+                        .heard()
+                        .iter()
+                        .all(|h| !matches!(h.errand, Errand::Refund)),
+                "refund authorized while a signed ready could land or the maker could claim"
+            );
+            sleep(Duration::from_secs(
+                escrow.terms.t1.saturating_sub(wall()) + SLOT,
+            ))
+            .await;
+            ensure!(
+                session.user.state(&session.swap).await?.stage == Stage::Ready,
+                "previously signed ready did not land"
+            );
+        } else {
+            session.short(&self.user.store).await?;
+        }
         for _ in 0..2 {
             session
                 .user
@@ -468,7 +595,9 @@ impl Recovery<'_> {
     }
 
     async fn claim(&self, mut session: Session, escrow: &Escrow) -> Result<SpendKey> {
-        session.ready(session.joint, &self.user.store).await?;
+        if session.swap.ready_signed_until.is_none() {
+            session.ready(session.joint, &self.user.store).await?;
+        }
         let deadline = session
             .swap
             .ready_signed_until

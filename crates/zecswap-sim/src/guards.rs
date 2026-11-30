@@ -415,6 +415,37 @@ impl Plan {
         }
     }
 
+    pub fn overlapping(seed: u64) -> Self {
+        let mut arrivals = [61, 62, 63];
+        arrivals.rotate_left((seed % 3) as usize);
+        if seed % 6 >= 3 {
+            arrivals.swap(1, 2);
+        }
+        let asks = [
+            Ask::Relayed(Relayed::Private),
+            Ask::Funded(Funded::Honest),
+            Ask::Relayed(Relayed::OtherChain),
+        ];
+        let requests = asks
+            .into_iter()
+            .zip(arrivals)
+            .map(|(ask, at)| Request {
+                ask,
+                at,
+                twice: seed % 12 >= 6,
+            })
+            .collect();
+        Self {
+            requests,
+            crashes: if seed % 24 >= 12 {
+                vec![(62, 2 * SLOT)]
+            } else {
+                Vec::new()
+            },
+            ..Self::plain()
+        }
+    }
+
     pub fn from_seed(seed: Seed) -> Self {
         let roll = |what: &str, bound: u64| seed.below(what, 0, bound);
         let calm = roll("guard-sky", 100) < 20;
@@ -967,6 +998,14 @@ impl World {
                 .iter()
                 .any(|posted| landed.iter().any(|landed| landed.input == posted.post.data));
             let heard = replies.get(&(number, index)).cloned().unwrap_or_default();
+            if settled
+                && ask == Ask::Relayed(Relayed::OtherChain)
+                && !heard.contains(&Reply::Rejected("wrong chain".into()))
+            {
+                fail(format!(
+                    "{told}: the caller never received a wrong-chain refusal"
+                ));
+            }
             for reply in &heard {
                 match reply {
                     Reply::Sent(_) => ended.served += 1,
