@@ -99,6 +99,17 @@ No hand-written example tests (Conventions). These stand in for them:
   the ZEC arrives, on the busy relayer; the deposit spendable around the last moment to ready; a
   short deposit; a two-block reorg behind every transaction; a claim seconds before `t1`; a lying
   quote.
+- **Reverse wallet recovery** (`reverse/recovery.rs`). A separate campaign drives
+  `ReverseUser::watch_deposit` and `ready` with the SQLite wallet and lightwalletd. The maker pays
+  the joint address in two installments. The last installment's block is replaced after the user
+  has scanned it. Seeds 0..256 cover confirmation depths 3 through 10 and one- or two-block
+  reorgs. Each combination runs with the last installment mined again or dropped, a restart before
+  or after scanning the replacement, heights on either side of NU7, and a maker that scanned the
+  old deposit or was offline.
+  Higher seeds repeat the schedules with different keys and amounts. The winner proves and
+  broadcasts a sweep from its own wallet, including reopening the database before broadcast.
+  The contract credit or shielded refund, the recipient's note and the mined fee are checked
+  against the two ledgers. The relayer uses the reverse run's token funding model.
 - **Deposits and rescues** (`deposits.rs`, its wallet, relayer and paid-out swap in `deposits/`).
   The same seed run by `deposits::run` is an hour of one wallet's deposit addresses: public tUSD
   arriving at them (at the address shown, at one used before, some addresses ahead, past the gap,
@@ -481,9 +492,7 @@ No hand-written example tests (Conventions). These stand in for them:
   `send` or `send-many`. `Session.prover` is shared, so a typing does not build the proving key
   again.
 - **Not simulated yet**, and so without tests beyond the known answers:
-  `ReverseUser::ready`'s wallet half and `watch_deposit` as the client composes them (the wallet
-  calls they make are simulated in the Zcash run, the reverse run still gives `ready` its spendable
-  balance), of the relayer-side request checks, `evm/deposits.rs`'s gas-price cap, ETH check and
+  Of the relayer-side request checks, `evm/deposits.rs`'s gas-price cap, ETH check and
   `covers`, which the deposit relayer never trips; the Railgun cross-contract funding of an escrow
   and its proof (the reverse run's relayer funds from tokens of its own, the relayer run's through
   stand-ins of Railgun and Relay Adapt, which are not Railgun's deployed contracts and are checked

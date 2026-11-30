@@ -787,6 +787,10 @@ impl Ledger {
                 .chance("zcash-quick-block", height, inner.sky.quick)
     }
 
+    pub fn reorg(&self, depth: u64, time: u64) {
+        self.inner().reorg(depth, time);
+    }
+
     pub fn tick(&self, time: u64) {
         let mut inner = self.inner();
         let height = u64::from(inner.tip().height);
@@ -1069,6 +1073,15 @@ impl Ledger {
             .flat_map(|payment| &payment.entry.leaves)
             .filter_map(|leaf| leaf.owned.as_ref())
             .any(|owned| owned.key == key)
+    }
+
+    pub fn unspent(&self, key: usize, confirmations: u32) -> u64 {
+        let tip = self.tip().0;
+        let held = self.holdings(key, tip);
+        let ripe = held
+            .iter()
+            .filter(|note| note.spent.is_none() && tip + 1 - note.mined >= confirmations);
+        ripe.map(|note| note.value).sum()
     }
 
     pub fn holdings(&self, key: usize, upto: u32) -> Vec<Held> {

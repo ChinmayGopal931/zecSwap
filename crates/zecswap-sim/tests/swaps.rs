@@ -11,10 +11,10 @@ fn listed(spec: &str) -> Vec<u64> {
     }
 }
 
-fn seeds(var: &str, default: std::ops::Range<u64>) -> Vec<u64> {
+fn seeds(var: &str, default: impl IntoIterator<Item = u64>) -> Vec<u64> {
     match std::env::var(var) {
         Ok(spec) => listed(&spec),
-        Err(_) => default.collect(),
+        Err(_) => default.into_iter().collect(),
     }
 }
 
@@ -437,4 +437,31 @@ fn plain_cli_story() {
 #[test]
 fn a_cli_seed_replays_to_the_same_trace() {
     replays(cli::run, 1..2);
+}
+
+#[test]
+fn reverse_wallet_recovers_on_the_canonical_chains() {
+    hold(
+        &seeds("ZECSWAP_SIM_SEEDS", [0, 85, 170, 255]),
+        reverse::recovery::run,
+    );
+}
+
+#[test]
+fn a_reverse_wallet_recovery_replays() {
+    replays(reverse::recovery::run, 0..2);
+}
+
+#[test]
+fn reverse_wallet_recovers_after_a_completed_subtree_changes() {
+    let report = seated(|| reverse::recovery::run(15));
+    assert!(
+        report.failures.is_empty()
+            && report
+                .trace
+                .iter()
+                .any(|line| line == "reorg replaced a completed subtree root"),
+        "{}",
+        report.story()
+    );
 }

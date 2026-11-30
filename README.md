@@ -118,6 +118,7 @@ You need Rust (pinned in `rust-toolchain.toml`) and [Foundry](https://getfoundry
 (cd contracts && forge build && forge test)   # build the contracts, then their stateful invariants and known answers
 cargo test --workspace                        # the swap and deposit simulation, the audit's cases, and known answers from Railgun's engine, ethers and the RFC
 ZECSWAP_SIM_SEEDS=0..2000 cargo test -p zecswap-sim every_   # hunt: each seed is one whole swap each way, a wallet's deposits and a Zcash wallet's errands, under its own faults
+ZECSWAP_SIM_SEEDS=0..256 cargo test -p zecswap-sim --test swaps reverse_wallet_recovers_on_the_canonical_chains -- --exact   # every reverse wallet recovery schedule, including mined Zcash sweeps
 cargo build --release -p zecswap-core --example evm_vectors
 (cd contracts && FOUNDRY_PROFILE=ffi forge test)   # Pallas.sol fuzzed against the Rust implementation
 ```
