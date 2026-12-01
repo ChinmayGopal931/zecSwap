@@ -108,6 +108,20 @@ MUTANTS = {
             "",
         ),
     ]),
+    "paid-out-depth-0": (FORWARD, [
+        (
+            USER,
+            '            Stage::Claimed if chain.paid_out => return self.paid_before(swap, "payout").await,\n',
+            "            Stage::Claimed if chain.paid_out => return Ok(Paid { amount: 0, tx: None }),\n",
+        ),
+    ]),
+    "account-paid-out-depth-0": (FORWARD, [
+        (
+            USER,
+            '                return self.paid_before(swap, "account payout").await;\n',
+            "                return Ok(Paid { amount: 0, tx: None });\n",
+        ),
+    ]),
     "relayer-account-unchecked": (FORWARD, [
         (
             USER,
@@ -117,6 +131,12 @@ MUTANTS = {
     ]),
     "account-payout-railgun-fee": (FORWARD, [
         (USER, "            (Some(_), Some(offered)) => offered.fee,\n", "            (Some(_), Some(_)) => terms.fee,\n"),
+    ]),
+    "saved-fee-ignored": (FORWARD, [
+        (USER, "                    true => saved.fee.min(fee),\n", "                    true => fee,\n"),
+    ]),
+    "saved-fee-never-expires": (FORWARD, [
+        (USER, "                match now < saved.expires_at {\n", "                match now < saved.expires_at || true {\n"),
     ]),
     "no-claim-margin": (FORWARD, [
         (
@@ -1014,6 +1034,12 @@ MUTANTS = {
     ]),
     "cli-recipient-inherited": (COMMAND, [
         (CLI_SWAP, "    let saved = load(store)?.filter(|run| !run.finished);\n", "    let saved = load(store)?;\n"),
+    ]),
+    "cli-payer-unsaved": (COMMAND, [
+        (CLI_SWAP, "        payer: Some(payer),\n", "        payer: None,\n"),
+    ]),
+    "cli-payer-switched": (COMMAND, [
+        (CLI_SWAP, "        same_payer(run, &user)?;\n", "        let _ = run;\n"),
     ]),
     "cli-unpayable-account-accepted": (COMMAND, [
         (

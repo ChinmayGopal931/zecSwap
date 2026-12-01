@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alloy::primitives::Address;
+use alloy::primitives::{Address, B256};
 use alloy::signers::local::PrivateKeySigner;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use zecswap_api::Network;
 use zecswap_chain::evm::judge::READY_DEPTH;
 use zecswap_chain::evm::{Settlement, Stage, wall_now};
@@ -22,6 +22,7 @@ const FEE_POLL: Duration = Duration::from_secs(5);
 const FEE_RESEND: u32 = 6;
 const PAYMENT_FEE: u64 = 10_000;
 const DEPOSIT_PATIENCE: u32 = 40;
+const PAYOUT_POLL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
@@ -42,6 +43,8 @@ pub struct Saved {
     pub deposited_at: Option<u64>,
     pub deposited_shallow: bool,
     pub paid_shallow: bool,
+    pub fee_refused: Option<u64>,
+    pub killed_at_payout: bool,
     pub ended: Option<End>,
     pub runs: u32,
     pub lingered: bool,
@@ -72,6 +75,7 @@ pub struct Wallet {
     pub funds: u64,
     pub linger_verify: Option<i64>,
     pub linger_claim: Option<i64>,
+    pub payout_kill: Option<(u64, u64)>,
     pub saved: Arc<Mutex<Saved>>,
     pub(crate) alarms: Arc<Alarms>,
 }
@@ -146,9 +150,13 @@ impl Wallet {
             if let Err(e) = self.run(saved.runs).await {
                 self.chain.node.note(format!("wallet stopped: {e:#}"));
             }
-            let rest = self
-                .seed
-                .between("wallet-rest", u64::from(saved.runs), 20, 240);
+            let killed = !saved.killed_at_payout && self.saved().killed_at_payout;
+            let rest = match self.payout_kill.filter(|_| killed) {
+                Some((_, rest)) => rest,
+                None => self
+                    .seed
+                    .between("wallet-rest", u64::from(saved.runs), 20, 240),
+            };
             tokio::time::sleep(Duration::from_secs(rest)).await;
         }
     }
@@ -280,18 +288,46 @@ impl Wallet {
             self.linger(swap.t1 as i64 - early).await;
             self.save(|saved| saved.lingered = true);
         }
-        let paid = user.claim(swap).await?;
+        let kill = self.payout_kill.filter(|_| !self.saved().killed_at_payout);
+        let claimed = match kill {
+            None => user.claim(swap).await,
+            Some((after, _)) => tokio::select! {
+                biased;
+                claimed = user.claim(swap) => claimed,
+                () = self.paid_out(swap.swap_id, after) => {
+                    self.save(|saved| saved.killed_at_payout = true);
+                    bail!("killed as its payout landed");
+                }
+            },
+        };
+        let paid = match claimed {
+            Ok(paid) => paid,
+            Err(e) => {
+                if format!("{e:#}").contains("the relayer asks a fee of") {
+                    let now = self.chain.node.head().1;
+                    self.save(|saved| saved.fee_refused = saved.fee_refused.or(Some(now)));
+                }
+                return Err(e);
+            }
+        };
         let below = self.chain.node.head().0.saturating_sub(READY_DEPTH);
-        let shallow = paid.amount > 0
-            && match &self.way {
+        let shallow = !self.chain.recorded_at(swap.swap_id, below).paid_out
+            || match &self.way {
                 Way::Account { key, .. } => {
                     self.chain.token_balance_at(key.address(), below) < paid.amount
                 }
-                Way::Relayer { .. } => !self.chain.recorded_at(swap.swap_id, below).paid_out,
+                Way::Relayer { .. } => false,
             };
         self.save(|saved| saved.paid_shallow = shallow);
         self.end(End::Paid(paid.amount));
         Ok(())
+    }
+
+    async fn paid_out(&self, id: B256, after: u64) {
+        while !self.chain.recorded(id).paid_out {
+            tokio::time::sleep(PAYOUT_POLL).await;
+        }
+        tokio::time::sleep(Duration::from_secs(after)).await;
     }
 
     async fn sweep_back(&self, user: &User, swap: &UserSwap) -> Result<()> {

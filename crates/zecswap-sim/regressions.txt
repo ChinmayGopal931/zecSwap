@@ -12,9 +12,15 @@
 45 catches a deposit to terms the maker changed
 49 catches an open fee paid over the cap
 50 catches a claim on a ready a reorg can still drop, and a payout to an account signed for the fee into Railgun
+54 catches a swap found paid already called paid on a payout a reorg can still drop
 56 catches a claim sent with no margin before t1
+69 catches the relayer's fee of the moment refused while the one saved with the swap was still held
+81 catches the relayer's fee of the moment refused while the one saved with the swap was still held
 88 catches a deposit to terms the maker changed
 92 catches a claim sent with no margin before t1
-110 catches a claim on a ready a reorg can still drop
+97 catches a payout signed for a saved fee the relayer no longer takes
+107 catches a swap found paid already called paid on a payout a reorg can still drop
+110 catches a claim on a ready a reorg can still drop, and a payout to an account signed for a saved fee the relayer no longer takes
 129 catches a claim sent with no margin before t1
-3631 holds a private sender stuck until it is restarted
+133 catches a swap found paid already called paid on a payout to its account a reorg can still drop
+6896 holds a private sender stuck until it is restarted

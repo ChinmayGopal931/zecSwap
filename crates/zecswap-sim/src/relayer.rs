@@ -28,6 +28,10 @@ use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, wall};
 
 pub const FEE: u128 = 150_000;
 pub const FEE_TO: u128 = 120_000;
+pub const RISE: u128 = 30_000;
+const SPIKE: u128 = 2 * FEE;
+const HELD: u64 = 20 * 60;
+const HELD_BRIEFLY: u64 = 60;
 const READY_MARGIN: u64 = 30;
 const BUSY_WITH_REFUNDS: u64 = 10 * 60;
 const HOLD_DEPTH: u64 = 3;
@@ -39,6 +43,45 @@ pub enum Service {
     Honest,
     SkipsPayouts,
     PaysNoAccount,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pricing {
+    Fixed,
+    Rises(u64),
+    Spikes(u64, u64),
+}
+
+impl Pricing {
+    fn held(self) -> u64 {
+        match self {
+            Pricing::Rises(_) => HELD_BRIEFLY,
+            Pricing::Fixed | Pricing::Spikes(..) => HELD,
+        }
+    }
+
+    fn turns(self) -> Vec<u64> {
+        match self {
+            Pricing::Fixed => Vec::new(),
+            Pricing::Rises(at) => vec![EPOCH + at],
+            Pricing::Spikes(at, lasts) => vec![EPOCH + at, EPOCH + at + lasts],
+        }
+    }
+
+    fn extra(self, now: u64) -> u128 {
+        match self {
+            Pricing::Rises(at) if now >= EPOCH + at => RISE,
+            Pricing::Spikes(at, lasts) if (EPOCH + at..EPOCH + at + lasts).contains(&now) => SPIKE,
+            _ => 0,
+        }
+    }
+
+    fn honours(self, extra: u128, now: u64) -> bool {
+        let since = now.saturating_sub(self.held());
+        let turns = self.turns().into_iter();
+        let quoted = turns.filter(|turn| (since..=now).contains(turn));
+        quoted.chain([since]).any(|at| self.extra(at) == extra)
+    }
 }
 
 enum Paying {
@@ -71,19 +114,26 @@ impl Paying {
 
 pub struct Relayer {
     service: Service,
+    pricing: Pricing,
     chain: Chain,
     settlement: Settlement,
     pub address: Address,
 }
 
 impl Relayer {
-    pub fn new(service: Service, chain: Chain, mut settlement: Settlement) -> Arc<Self> {
+    pub fn new(
+        service: Service,
+        pricing: Pricing,
+        chain: Chain,
+        mut settlement: Settlement,
+    ) -> Arc<Self> {
         settlement.reveal_with_margin(zecswap_client::CLAIM_MARGIN);
         let address = settlement
             .account()
             .expect("the relayer sends as an account");
         Arc::new(Self {
             service,
+            pricing,
             chain,
             settlement,
             address,
@@ -95,6 +145,9 @@ impl Relayer {
     }
 
     fn terms(&self) -> Answer {
+        let now = self.chain.node.head().1;
+        let extra = self.pricing.extra(now);
+        let fee_expires_at = (self.pricing != Pricing::Fixed).then(|| now + self.pricing.held());
         Answer::ok(&RelayerTerms {
             relayer: self.address,
             chain_id: CHAIN_ID,
@@ -102,14 +155,14 @@ impl Relayer {
             contract_kind: Some(zecswap_api::WINDOWS_CONTRACT.into()),
             min_window: Some(MIN_WINDOW),
             late_window: Some(LATE_WINDOW),
-            fee: FEE,
-            fee_expires_at: None,
+            fee: FEE + extra,
+            fee_expires_at,
             reverse_funding: None,
             railgun_sends: None,
             deposits: None,
             payout_to: (self.service != Service::PaysNoAccount).then_some(PayoutToTerms {
-                fee: FEE_TO,
-                fee_expires_at: None,
+                fee: FEE_TO + extra,
+                fee_expires_at,
             }),
         })
     }
@@ -143,7 +196,9 @@ impl Relayer {
             Paying::Note(_) => FEE,
             Paying::To(_) => FEE_TO,
         };
-        if payout.fee() != fee {
+        let now = self.chain.node.head().1;
+        let extra = payout.fee().checked_sub(fee);
+        if !extra.is_some_and(|extra| self.pricing.honours(extra, now)) {
             return Err(Answer::refuse(400, ErrorCode::Rejected, "another fee"));
         }
         if let (Paying::To(_), Service::PaysNoAccount) = (payout, self.service) {

@@ -17,7 +17,7 @@ use crate::maker::{Fee, Maker, MakerDoor, Mood, T0_TO_T1, TO_T0};
 use crate::net::{Line, Net};
 use crate::node::{Node, PROTECT, SLOT, Weather};
 use crate::panics::{self, Named};
-use crate::relayer::{FEE, FEE_TO, Relayer, RelayerDoor, Service};
+use crate::relayer::{FEE, FEE_TO, Pricing, RISE, Relayer, RelayerDoor, Service};
 use crate::seed::Seed;
 use crate::wallet::{End, Saved, Wallet, Way};
 use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, Shares, Skewed, UNIT, key};
@@ -29,6 +29,8 @@ const HORIZON: u64 = zecswap_client::MAX_TIME_TO_T0 + T0_TO_T1 + LATE_WINDOW + 3
 const OPEN_FEE: u64 = 40_000;
 const CLAIMED: u8 = 3;
 const REFUNDED: u8 = 4;
+const MAX_FEE: u128 = 2 * FEE;
+const FEE_SLACK: u64 = 5 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -37,6 +39,7 @@ pub struct Plan {
     pub relayer_line: Line,
     pub mood: Mood,
     pub service: Service,
+    pub pricing: Pricing,
     pub fee: Fee,
     pub max_open_fee: u64,
     pub relayer: bool,
@@ -47,6 +50,7 @@ pub struct Plan {
     pub skew: i64,
     pub linger_verify: Option<i64>,
     pub linger_claim: Option<i64>,
+    pub payout_kill: Option<(u64, u64)>,
     pub clears: u64,
     pub zcash_loss: u64,
     pub units: u32,
@@ -60,6 +64,7 @@ impl Plan {
             relayer_line: Line::CLEAR,
             mood: Mood::Honest,
             service: Service::Honest,
+            pricing: Pricing::Fixed,
             fee: Fee::None,
             max_open_fee: 0,
             relayer: true,
@@ -70,6 +75,7 @@ impl Plan {
             skew: 0,
             linger_verify: None,
             linger_claim: None,
+            payout_kill: None,
             clears: 0,
             zcash_loss: 0,
             units: 1,
@@ -147,6 +153,14 @@ impl Plan {
                 0 => Service::SkipsPayouts,
                 _ => Service::Honest,
             },
+            pricing: match (relayer, roll("pricing", 6)) {
+                (true, 0) => Pricing::Rises(seed.between("rise-at", 0, 10, 60)),
+                (true, 1) => Pricing::Spikes(
+                    seed.between("spike-at", 0, 20, 150),
+                    seed.between("spike-lasts", 0, 5 * 60, 20 * 60),
+                ),
+                _ => Pricing::Fixed,
+            },
             fee,
             max_open_fee,
             relayer,
@@ -166,6 +180,12 @@ impl Plan {
                 3 => Some(roll("linger-claim-early", 421) as i64),
                 _ => None,
             },
+            payout_kill: (up_to("payout-kill", 1) == 1).then(|| {
+                (
+                    roll("payout-kill-after", 9),
+                    1 + roll("payout-kill-rest", 6),
+                )
+            }),
             clears: seed.between("clears", 0, 10 * 60, TO_T0 + 30 * 60),
             zcash_loss: up_to("zcash-loss", 100),
             units: 1 + roll("units", 2) as u32,
@@ -179,6 +199,7 @@ impl Plan {
             plan.crashes.clear();
             plan.linger_verify = None;
             plan.linger_claim = None;
+            plan.payout_kill = None;
             plan.service = Service::Honest;
             (plan.fee, plan.max_open_fee) = (Fee::None, 0);
             plan.weather.reorg_depth = 2;
@@ -214,6 +235,7 @@ impl Plan {
             && self.crashes.is_empty()
             && self.linger_verify.is_none()
             && self.linger_claim.is_none()
+            && self.payout_kill.is_none()
     }
 }
 
@@ -385,6 +407,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
     );
     let relayer = Relayer::new(
         plan.service,
+        plan.pricing,
         chain.clone(),
         connect(&node, &chain, "relayer", relayer_key, plan.private, &alarms),
     );
@@ -422,7 +445,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
         ),
         way: match plan.relayer {
             true => Way::Relayer {
-                max_fee: 2 * FEE,
+                max_fee: MAX_FEE,
                 to: plan.to_account.then(|| key(seed, "payee").address()),
             },
             false => Way::Account {
@@ -435,6 +458,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
         funds: 100_000_000,
         linger_verify: plan.linger_verify,
         linger_claim: plan.linger_claim,
+        payout_kill: plan.payout_kill,
         saved: Arc::default(),
         alarms: alarms.clone(),
     });
@@ -586,7 +610,9 @@ impl World {
         let recorded = swap.map(|swap| self.chain.recorded(swap.id));
         let stage = recorded.map(|recorded| recorded.stage);
         let deposit = saved.deposit.filter(|id| self.zcash.confirmations(*id) > 0);
-        let settled = self.plan.clears + SETTLE.as_secs() + LATE_WINDOW < HORIZON;
+        let late = LATE_WINDOW + SETTLE.as_secs();
+        let settled = self.plan.clears + late < HORIZON
+            && swap.is_none_or(|swap| swap.opened.t1 + late < EPOCH + HORIZON);
 
         if saved.deposit.is_some() && self.plan.service == Service::PaysNoAccount {
             fail("the wallet deposited for a swap its relayer would never claim".into());
@@ -613,6 +639,16 @@ impl World {
         if saved.paid_shallow {
             fail(format!(
                 "the wallet called the swap paid on a payout under {READY_DEPTH} blocks deep"
+            ));
+        }
+        let held = saved.swap.as_ref().and_then(|swap| swap.relayer_fee);
+        if let (Some(held), Some(refused)) = (held, saved.fee_refused)
+            && held.fee <= MAX_FEE
+            && refused + FEE_SLACK < held.expires_at
+        {
+            fail(format!(
+                "the wallet refused the relayer's fee at {refused} though the {} saved with its swap was held until {}",
+                held.fee, held.expires_at
             ));
         }
         if let (Some(swap), Some(recorded), Some(z)) = (swap, recorded, self.z(&saved)) {
@@ -731,17 +767,25 @@ impl World {
                 saved.ended
             ));
         }
+        let risen = match self.plan.pricing {
+            Pricing::Rises(_) => Some(RISE),
+            Pricing::Fixed | Pricing::Spikes(..) => None,
+        };
         if !self.plan.relayer || self.plan.to_account {
             let (recipient, fee) = match self.plan.to_account {
                 true => (key(self.seed, "payee").address(), FEE_TO),
                 false => (key(self.seed, "user").address(), 0),
             };
+            let asked = [Some(fee), risen.map(|risen| fee + risen)];
+            let mut asked = asked.into_iter().flatten();
+            let paid = asked.find(|fee| self.chain.paid_to_account(id, recipient, amount, *fee));
             let held = self.chain.token_balance(recipient);
-            if !paid_out || !self.chain.paid_to_account(id, recipient, amount, fee) {
+            if !paid_out || paid.is_none() {
                 fail(format!(
                     "no token transfer for the {amount} claimed by {recipient}, less a fee of {fee}"
                 ));
             }
+            let fee = paid.unwrap_or(fee);
             if held != amount - fee {
                 fail(format!(
                     "the account paid holds {held} of the {amount} claimed, less a fee of {fee}"
@@ -752,16 +796,11 @@ impl World {
         let Some(index) = saved.quoted.as_ref().map(|quoted| quoted.index) else {
             return;
         };
-        if !paid_out
-            || shielded_to(
-                &self.chain,
-                id,
-                (&self.user_seed, &self.user_seed, 0),
-                index,
-                amount,
-            )
-            .is_none()
-        {
+        let seeds = (&self.user_seed[..], &self.user_seed[..], 0);
+        let asked = [Some(FEE), risen.map(|risen| FEE + risen)];
+        let mut asked = asked.into_iter().flatten();
+        let shielded = |fee| shielded_net(&self.chain, id, seeds, index, amount - fee).is_some();
+        if !paid_out || !asked.any(shielded) {
             fail(format!(
                 "no verified shielded payout for the {amount} claimed (paid out: {paid_out})"
             ));
@@ -772,9 +811,19 @@ impl World {
 pub(crate) fn shielded_to(
     chain: &Chain,
     id: B256,
-    (user_seed, railgun_seed, branch): (&[u8], &[u8], u32),
+    seeds: (&[u8], &[u8], u32),
     index: u32,
     amount: u128,
+) -> Option<u128> {
+    shielded_net(chain, id, seeds, index, amount.checked_sub(FEE)?)
+}
+
+fn shielded_net(
+    chain: &Chain,
+    id: B256,
+    (user_seed, railgun_seed, branch): (&[u8], &[u8], u32),
+    index: u32,
+    net: u128,
 ) -> Option<u128> {
     let keys = derive_user_keys(user_seed, NetworkType::Test, branch, index).expect("keys");
     let recipient = RailgunKeys::from_seed(railgun_seed, 0);
@@ -800,7 +849,7 @@ pub(crate) fn shielded_to(
         chain.token,
         &recipient,
         &note,
-        amount.checked_sub(FEE)?,
+        net,
     )
 }
 

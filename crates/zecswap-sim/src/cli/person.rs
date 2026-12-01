@@ -16,7 +16,7 @@ use zecswap_client::{DepositDeployment, Depositor, MakerApi, RelayerApi, Route, 
 use zecswap_core::Phrase;
 
 use super::desk::{self, Aim, Kill, REVERSE, STATE, Tear};
-use super::{Elsewhere, Funded, MAX_FEE, World};
+use super::{Elsewhere, Funded, MAX_FEE, Switch, World};
 use crate::panics::{Killed, Unsent};
 use crate::world::{CHAIN_ID, Skewed};
 
@@ -25,6 +25,10 @@ const INIT_ATTEMPTS: u64 = 30;
 const LOCKED: &str = "another zecswap-cli command is working in this data directory";
 const MOST_TYPINGS: u32 = 40;
 const CLAIM_RELAYER_FEE: u128 = 2_000_000;
+const WITHOUT_RELAYER: &str = "swap without --relayer";
+const WITH_RELAYER: &str = "swap --relayer";
+const AS_ANOTHER: &str = "swap as another account";
+const ANOTHER_PAYER: &str = "to go on with it";
 const REFUND_RELAYER_FEE: u128 = 2 * crate::relayer::FEE;
 
 static PROVER: LazyLock<Arc<Prover>> = LazyLock::new(Arc::default);
@@ -75,11 +79,17 @@ impl Person {
         })
     }
 
-    fn user(world: &World, typing: u32) -> User {
+    fn user(world: &World, typing: u32, what: &str) -> User {
         let node = &world.chain.node;
         let name = format!("cli-{typing}");
         let maker = MakerApi::over("http://maker.sim", world.maker_wire.clone());
-        let (settlement, route) = match world.plan.railgun {
+        let (relayed, key) = match what {
+            WITHOUT_RELAYER => (false, &world.user_key),
+            WITH_RELAYER => (true, &world.user_key),
+            AS_ANOTHER => (false, &world.other_key),
+            _ => (world.plan.railgun, &world.user_key),
+        };
+        let (settlement, route) = match relayed {
             true => (
                 Settlement::over(node.rpc(&name), world.chain.contract, None),
                 Route::Relayer {
@@ -88,11 +98,7 @@ impl Person {
                 },
             ),
             false => (
-                Settlement::over(
-                    node.rpc(&name),
-                    world.chain.contract,
-                    Some(world.user_key.clone()),
-                ),
+                Settlement::over(node.rpc(&name), world.chain.contract, Some(key.clone())),
                 Route::Account,
             ),
         };
@@ -314,7 +320,7 @@ impl Person {
                 },
                 _ => match Self::session(&world) {
                     Ok(mut ctx) => {
-                        let user = Self::user(&world, typing);
+                        let user = Self::user(&world, typing, what);
                         swap::drive(&mut ctx, user, to, units).await.map(|_| ())
                     }
                     Err(e) => Err(anyhow::Error::msg(e)),
@@ -391,6 +397,29 @@ impl Person {
         typed
     }
 
+    fn another_payer(&self) -> Option<&'static str> {
+        let run: desk::Run = self.world.desk.read(STATE)?;
+        let switch = self.world.plan.switch.filter(|_| !desk::finished(&run))?;
+        match (switch, self.world.plan.railgun) {
+            (Switch::Route, true) => Some(WITHOUT_RELAYER),
+            (Switch::Route, false) => Some(WITH_RELAYER),
+            (Switch::Key, false) => Some(AS_ANOTHER),
+            (Switch::Key, true) => None,
+        }
+    }
+
+    async fn mistaken(&self, what: &'static str) {
+        let met = self.world.desk.met.borrow().len();
+        let typed = self.typed(None, what, None).await;
+        let refused = matches!(&typed, Typed::Ended(Err(e)) if e.contains(ANOTHER_PAYER));
+        match refused && self.world.desk.met.borrow().len() == met {
+            true => self.note(format!(
+                "`{what}` was refused: the person types it as before"
+            )),
+            false => self.world.taken_over.set(true),
+        }
+    }
+
     fn finished_quote(&self) -> Option<B256> {
         let run: desk::Run = self.world.desk.read(STATE)?;
         desk::finished(&run).then(|| desk::quote_id(&run)).flatten()
@@ -436,7 +465,14 @@ impl Person {
         };
         let mut fruitless = 0;
         let (mut first, mut settled_first) = (true, false);
+        let mut switched = false;
         for _ in 0..MOST_TYPINGS {
+            if let Some(what) = self.another_payer().filter(|_| !switched) {
+                switched = true;
+                self.mistaken(what).await;
+                sleep(Duration::from_secs(5)).await;
+                continue;
+            }
             let kill = kills.first().copied();
             let to = match world.plan.to {
                 Some(Elsewhere::Always) if !settled_first => Some(target.clone()),

@@ -36,8 +36,8 @@ use crate::net::{Line, Net};
 use crate::node::{Node, SLOT, Weather};
 use crate::panics;
 use crate::relayer::{
-    Errand, Funder, Relayer, RelayerDoor, ReverseRelayer, ReverseRelayerDoor, ReverseService,
-    Service,
+    Errand, Funder, Pricing, Relayer, RelayerDoor, ReverseRelayer, ReverseRelayerDoor,
+    ReverseService, Service,
 };
 use crate::run::{Report, SETTLE, connect, notes, paused, shielded_to, ticks};
 use crate::seed::Seed;
@@ -108,6 +108,12 @@ pub enum Elsewhere {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    Route,
+    Key,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Funded {
     Key,
     Calls(u64),
@@ -148,6 +154,7 @@ pub struct Plan {
     pub reverse: Option<Reversing>,
     pub restore: bool,
     pub to: Option<Elsewhere>,
+    pub switch: Option<Switch>,
 }
 
 fn reachable(mood: Mood, fee: Fee, max_open_fee: u64) -> Vec<Step> {
@@ -219,6 +226,7 @@ impl Plan {
             reverse: None,
             restore: false,
             to: None,
+            switch: None,
         }
     }
 
@@ -349,6 +357,11 @@ impl Plan {
                 5 => Some(Elsewhere::Mistyped(roll("to-mistake", 64))),
                 6 if !railgun => Some(Elsewhere::Mistyped(roll("to-mistake", 64))),
                 7 if swaps > 1 => Some(Elsewhere::Once),
+                _ => None,
+            },
+            switch: match roll("switch", 6) {
+                0 => Some(Switch::Route),
+                1 => Some(Switch::Key),
                 _ => None,
             },
         };
@@ -556,7 +569,7 @@ impl Plan {
             })
             .collect();
         format!(
-            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{} kills [{}]",
+            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{}{} kills [{}]",
             self.mood,
             if self.railgun { "railgun" } else { "account" },
             self.fee,
@@ -566,6 +579,8 @@ impl Plan {
             if self.restore { " restored" } else { "" },
             self.to
                 .map_or(String::new(), |to| format!(" to elsewhere {to:?}")),
+            self.switch
+                .map_or(String::new(), |switch| format!(" switches {switch:?}")),
             if self.deposits.is_some() {
                 " deposits"
             } else {
@@ -714,6 +729,7 @@ pub(crate) struct World {
     pub cli_seed: WalletSeed,
     pub own: orchard::Address,
     pub user_key: PrivateKeySigner,
+    pub other_key: PrivateKeySigner,
     pub maker_wire: Arc<dyn zecswap_client::Wire>,
     pub relayer_wire: Arc<dyn zecswap_client::Wire>,
     pub depositing: Option<Depositing>,
@@ -725,6 +741,7 @@ pub(crate) struct World {
     pub born_at: Cell<u32>,
     pub unmade: Cell<bool>,
     pub concurrent: Cell<bool>,
+    pub taken_over: Cell<bool>,
     pub branches: (u32, u32),
     pub typed: Cell<u32>,
     pub killed: Cell<u32>,
@@ -902,6 +919,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
     );
     let relayer = Relayer::new(
         plan.service,
+        Pricing::Fixed,
         chain.clone(),
         connect(&node, &chain, "relayer", relayer_key, false, &alarms),
     );
@@ -1037,6 +1055,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         cli_seed,
         own: own.address_at(0u32, Scope::External),
         user_key,
+        other_key: key(seed, "cli-other-user"),
         maker_wire: Net::to(
             seed,
             "maker",
@@ -1062,6 +1081,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         born_at: Cell::new(0),
         unmade: Cell::new(false),
         concurrent: Cell::new(false),
+        taken_over: Cell::new(false),
         branches: branches(seed),
         typed: Cell::new(0),
         killed: Cell::new(0),
@@ -1242,6 +1262,12 @@ impl World {
             fail(
                 66,
                 "a command worked in the directory while another was working in it".into(),
+            );
+        }
+        if self.taken_over.get() {
+            fail(
+                68,
+                "a command typed for another payer than its swap's was not refused before it did anything".into(),
             );
         }
         let mut indices: BTreeMap<(u32, u32), BTreeSet<B256>> = BTreeMap::new();

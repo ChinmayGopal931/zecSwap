@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::hunt::signature;
 use crate::maker::{Fee, Mood, REVERSE_T0_TO_T1, REVERSE_TO_T0, ReverseMood, TO_T0};
-use crate::relayer::{ReverseService, Service};
+use crate::relayer::{Pricing, ReverseService, Service};
 use crate::run::Report;
 use crate::seed::Seed;
 use crate::wallet::End;
@@ -126,6 +126,15 @@ const FORWARD: &[Situation<Forward>] = &[
     }),
     ("relayer pays out to no account", |r| {
         r.plan.service == Service::PaysNoAccount
+    }),
+    ("wallet killed as its payout landed", |r| {
+        has(r, "killed as its payout landed")
+    }),
+    ("relayer's fee rises for good", |r| {
+        matches!(r.plan.pricing, Pricing::Rises(_))
+    }),
+    ("relayer's fee spikes over the cap", |r| {
+        matches!(r.plan.pricing, Pricing::Spikes(..))
     }),
     ("with Multicall3", |r| r.plan.multicall),
     ("without Multicall3", |r| !r.plan.multicall),
@@ -1364,6 +1373,15 @@ const CLI: &[Situation<Cli>] = &[
         "--to: a recipient named after the swap began, refused",
         |r| has(r, "the person finishes the swap under way first"),
     ),
+    ("--relayer left off a swap begun with it, refused", |r| {
+        has(r, "`swap without --relayer` was refused")
+    }),
+    ("--relayer given to a swap begun without it, refused", |r| {
+        has(r, "`swap --relayer` was refused")
+    }),
+    ("another account's key for a swap under way, refused", |r| {
+        has(r, "`swap as another account` was refused")
+    }),
     ("--to: named for the first of two swaps only", |r| {
         r.plan.to == Some(cli::Elsewhere::Once)
     }),

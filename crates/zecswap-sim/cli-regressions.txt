@@ -1,4 +1,4 @@
-4 catches the next index unsaved, an open fee sent unsaved, a deposit sent unsaved, a finished swap's joint account never forgotten, and an unfinished swap replaced by a new one
+4 catches the next index unsaved, an open fee sent unsaved, a deposit sent unsaved, a finished swap's joint account never forgotten, an unfinished swap replaced by a new one, and a swap taken up under another account's key
 5 catches an unmined deposit not sent again after a restart
 7 catches `init` not typed again after a failure, a reverse refund finished before its payout is deep, a checksum that fails accepted, and a reverse recipient the sweep cannot pay accepted
 18 catches a reverse swap's --to typed after it began and silently ignored
@@ -9,9 +9,11 @@
 32 catches a Railgun payout to the wallet's own note in place of the address typed, a recipient unsaved, and a reverse swap's recipient unsaved
 34 catches an open fee sent unsaved, and a new swap taking up a finished one's recipient
 37 catches an open fee paid by a wallet that cannot then afford the deposit, and a deposit request posted unsaved
+39 catches a swap begun with --relayer taken up without it, and a swap's payer unsaved
 40 catches an account payout to the wallet's own account in place of the address typed, a recipient unsaved, and a reverse swap's recipient unsaved or its ZEC swept home
 44 catches a ready asked after a refund, a refund sent unsaved, a finished reverse swap's joint account never forgotten, and an unfinished reverse swap replaced by a new one
 48 catches a swap cancelled before its deposit never finished, the joint account and the deposit unsaved, and a deposit sent before it is saved
+49 catches a swap begun without --relayer taken up with it
 68 catches a swap counted as paid without its mined note when the relayer leaves the payout to a separate call
 73 catches an open fee never sent again once lost
 75 catches a deposit sent unsaved, a deposit request posted unsaved, and a landed request kept in deposit.json

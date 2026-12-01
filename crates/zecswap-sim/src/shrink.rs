@@ -13,7 +13,7 @@ use crate::lightwallet::{self, Ahead, Era, Errand, Home, Sky, Trick};
 use crate::maker::{Fee, Mood};
 use crate::net::Line;
 use crate::node::Weather;
-use crate::relayer::Service;
+use crate::relayer::{Pricing, Service};
 use crate::run::Report;
 use crate::seed::Seed;
 use crate::{Plan, cli, reverse};
@@ -180,16 +180,20 @@ impl Shrinks for Plan {
                 self.to_account || self.service != Service::PaysNoAccount,
                 "a relayer pays out to no account only where one is to be paid",
             ),
+            (
+                self.relayer || self.pricing == Pricing::Fixed,
+                "a relayer's fee moves only on its route",
+            ),
         ])
     }
 
     fn simpler(&self) -> Vec<Step<Self>> {
         let mut steps = Steps::of(self);
         each!(steps, plan => plan, Plan {
-            calms: [skew, linger_verify, linger_claim, zcash_loss],
+            calms: [skew, linger_verify, linger_claim, payout_kill, zcash_loss],
             also: [
-                mood, service, fee, max_open_fee, relayer, to_account, private, multicall, clears,
-                units,
+                mood, service, pricing, fee, max_open_fee, relayer, to_account, private,
+                multicall, clears, units,
             ],
             apart: [weather, maker_line, relayer_line, crashes],
         });
@@ -650,7 +654,7 @@ impl Shrinks for cli::Plan {
             calms: [skew],
             also: [
                 mood, service, fee, max_open_fee, railgun, multicall, units, funds, swaps, stale,
-                clears, deposits, reverse, restore, to,
+                clears, deposits, reverse, restore, to, switch,
             ],
             apart: [weather, maker_line, relayer_line, sky, lightwalletd, kills],
         });
