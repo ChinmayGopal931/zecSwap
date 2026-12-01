@@ -284,7 +284,10 @@ async fn standing(ctx: &mut Session, user: &ReverseUser) -> Result<Standing> {
             show::when(chain.t1, now)
         ),
         Stage::Ready => "t1 passed unclaimed: `reverse` asks for the USDC back".to_owned(),
-        Stage::Claimed => "the maker claimed: `reverse` sweeps the ZEC into this wallet".to_owned(),
+        Stage::Claimed => format!(
+            "the maker claimed: `reverse` sweeps the ZEC to {}",
+            run.to.as_deref().unwrap_or("this wallet")
+        ),
         Stage::Refunded if chain.paid_out => {
             "refunded and paid out: `reverse` closes it".to_owned()
         }
@@ -319,6 +322,7 @@ pub async fn drive(
 ) -> Result<Done> {
     let _lock = ctx.store.lock(WALLET_LOCK)?;
     ctx.account()?;
+    let to = to.map(|to| to.trim().to_owned());
     let mut run = start(&ctx.store, user, units, refund, to, ctx.network).await?;
     if !run.accepted && run.refund_wanted {
         let asked = anyhow::anyhow!("asked back before it was accepted: nothing was paid");

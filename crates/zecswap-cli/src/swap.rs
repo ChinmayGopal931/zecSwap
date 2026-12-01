@@ -311,19 +311,24 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
     .with_max_open_fee(args.max_open_fee)
     .with_key_branch(ctx.store.key_branch()?);
     match mode {
-        Mode::Run => {
-            let user = paying(&ctx.store, user, args.to).await?;
-            Ok(Report::Done(drive(ctx, &user, units).await?))
-        }
+        Mode::Run => Ok(Report::Done(drive(ctx, user, args.to, units).await?)),
         Mode::Quote => Ok(Report::Quote(quote(&ctx.store, &user, units).await?)),
         Mode::Status => {
-            let user = paying(&ctx.store, user, None).await?;
+            let user = saved_payee(&ctx.store, user).await?;
             Ok(Report::Status(standing(&ctx.store, &user).await?))
         }
     }
 }
 
-pub async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User> {
+async fn saved_payee(store: &Store, user: User) -> Result<User> {
+    let Some(to) = load(store)?.and_then(|run| run.to) else {
+        return Ok(user);
+    };
+    let chain_id = user.settlement().chain_id().await?;
+    user.paying(PayTo::parse(&to, chain_id)?)
+}
+
+async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User> {
     let saved = load(store)?.filter(|run| !run.finished);
     let (given, saved_to) = (given, saved.as_ref().and_then(|run| run.to.clone()));
     if given.is_none() && saved_to.is_none() {
@@ -453,9 +458,15 @@ async fn standing(store: &Store, user: &User) -> Result<Standing> {
     })
 }
 
-pub async fn drive(ctx: &mut Session, user: &User, units: u32) -> Result<Done> {
+pub async fn drive(
+    ctx: &mut Session,
+    user: User,
+    given: Option<String>,
+    units: u32,
+) -> Result<Done> {
     let _lock = ctx.store.lock(WALLET_LOCK)?;
     ctx.account()?;
+    let user = &paying(&ctx.store, user, given).await?;
     let to = user.pays_to().map(|to| to.to_string());
     let mut run = start(&ctx.store, user, units, to.clone()).await?;
     anyhow::ensure!(
