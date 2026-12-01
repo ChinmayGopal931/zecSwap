@@ -22,11 +22,11 @@ Design docs: `docs/reverse-flow.md`, `docs/open-fee.md`, `docs/deposits.md`, `do
 |---|---|
 | `crates/zecswap-core` | Pure crypto: shares, proofs of knowledge, the joint account (UFVK/UA), seed-derived keys (per-swap auth key, deposit addresses in `deposit.rs`), EIP-712 and EIP-3009 signing (`auth.rs`, which keeps the lock contract's digests for swaps still open there), PCZT signing with the combined key |
 | `crates/zecswap-railgun` | Railgun keys and `0zk` addresses from the seed, any `0zk` address read back for its chain (`Receiver::from_address`), the shield notes payouts go to, for this wallet or any receiver, fee notes as their receiver reads them; `engine/` checks them against Railgun's engine and wallet SDK (Node: `check.cjs`, `balance.cjs`, `send.cjs`) |
-| `crates/zecswap-chain` | Zcash light wallet over lightwalletd (sync, joint accounts, pay, sweep) and the Ethereum client (`evm`: settlement and sends, `judge.rs` for claims, reverse refunds and readies, `deposits.rs`, `railgun.rs`, `funding`), with the alerts both raise (`alert.rs`) |
+| `crates/zecswap-chain` | Zcash light wallet over lightwalletd (sync, joint accounts, pay, sweep) and the Ethereum client (`evm`: settlement and sends, `judge.rs` for claims, reverse refunds and readies, `deposits.rs`, `railgun.rs`, `funding`, `payouts.rs`: whether the contract and the token pay an account, for a relayer to read before a claim), with the alerts both raise (`alert.rs`) |
 | `crates/zecswap-api` | The maker's and relayer's wire types (serde), shared with wallets; the Kotlin port's spec |
 | `crates/zecswap-client` | The user side, step by step (quote, pay the open fee where one is asked, accept, verify on-chain, deposit, claim or refund), forward and reverse (`reverse.rs`), and a wallet's deposits (`Depositor`): the reference the apps mirror |
 | `crates/zecswap-jni` | The Android wallet's bindings, `libzecswap.so` (`scripts/build-android.sh`) |
-| `crates/zecswap-cli` | Testnet wallet and user CLI (`init`, `init --restore`, `backup`, `status`, `send`, `send-many`, `receive`, `swap`, `swap --relayer`, `swap --quote`/`--status`, `swap --to`, `reverse`, `reverse --refund`, `reverse --to`, `deposit`, `deposit --wait`, and `--json` on each): a library of its session, store and commands (`lib.rs`, `wallet.rs`, `swap.rs`, `reverse.rs`, `deposit.rs`, `store.rs`, `show.rs`) that the binary and the simulation both run. Its seed file holds 24 recovery words, derived as Veylor derives them (`zecswap_core::Phrase`: BIP-39 for Zcash, swaps and deposits, BIP-85 for the Railgun wallet), or an older wallet's 32 hex bytes; its swap indices, forward and reverse, count from `FIRST_INDEX` (2^30), past any Veylor uses on the same words, and on a key branch of the directory's own, drawn at `init` and kept in `swap-keys.json` (`backup` prints it), so that two directories on the same words, one restored from the other's, never share a swap key. Commands that change a directory hold its lock (`wallet.lock`, `deposit.lock`). A `--to` pays someone else and is saved with the swap: a swap's USDC to an `0x` account, sent by `USER_PRIVATE_KEY`'s, or to a `0zk` address, whose note the quote commits (`zecswap_client::PayTo`); a reverse swap's ZEC to a unified address with an Orchard receiver. A refund still comes back to the wallet |
+| `crates/zecswap-cli` | Testnet wallet and user CLI (`init`, `init --restore`, `backup`, `status`, `send`, `send-many`, `receive`, `swap`, `swap --relayer`, `swap --quote`/`--status`, `swap --to`, `reverse`, `reverse --refund`, `reverse --to`, `deposit`, `deposit --wait`, and `--json` on each): a library of its session, store and commands (`lib.rs`, `wallet.rs`, `swap.rs`, `reverse.rs`, `deposit.rs`, `store.rs`, `show.rs`) that the binary and the simulation both run. Its seed file holds 24 recovery words, derived as Veylor derives them (`zecswap_core::Phrase`: BIP-39 for Zcash, swaps and deposits, BIP-85 for the Railgun wallet), or an older wallet's 32 hex bytes; its swap indices, forward and reverse, count from `FIRST_INDEX` (2^30), past any Veylor uses on the same words, and on a key branch of the directory's own, drawn at `init` and kept in `swap-keys.json` (`backup` prints it), so that two directories on the same words, one restored from the other's, never share a swap key. Commands that change a directory hold its lock (`wallet.lock`, `deposit.lock`). A `--to` pays someone else and is saved with the swap: a swap's USDC to an `0x` account, sent by `USER_PRIVATE_KEY`'s or, with `--relayer`, by the relayer for its fee (`payoutTo` in its terms), or to a `0zk` address, whose note the quote commits (`zecswap_client::PayTo`); a reverse swap's ZEC to a unified address with an Orchard receiver. A refund still comes back to the wallet |
 | `crates/zecswap-sim` | The deterministic simulation (Testing, below): a simulated Ethereum node on an in-process EVM (`node.rs`, `rpc.rs`), HTTP link (`net.rs`), maker, relayer and Zcash ledger models, the wallet that drives the real `User` (`wallet.rs`), and the run with its plan and checks (`run.rs`); `reverse.rs` and `reverse/wallet.rs` the same for reverse swaps and `ReverseUser`; `deposits.rs` and `deposits/` (its wallet, its relayer and a paid-out swap) for a wallet's deposits, `Depositor` and rescues; `lightwallet.rs` and `lightwallet/` (a Zcash chain of real notes, its lightwalletd, the wallet that drives the real `zcash::Wallet`, and sweeps for the signer) for the Zcash wallet, the lightwalletd client and PCZT signing; `guards.rs` and `guards/` (Railgun's notes and transactions as a wallet proves them, the wallets' requests, honest and hostile, and the relayer that serves them) for the relayer's request checks; `cli.rs` and `cli/` (the person who types the commands and kills them, the record of every durable step, the maker's view of the Zcash chain) for the command-line wallet; `alerts.rs` for the senders' alerts and the operator who acts on them; `hunt.rs` for seeds run on every core and hunts over ranges of them, `reach.rs` for the situations a seed reached, and `shrink.rs` for a failing seed's plan made simpler a step at a time; `regressions.txt`, `reverse-regressions.txt`, `deposit-regressions.txt`, `zcash-regressions.txt`, `guard-regressions.txt` and `cli-regressions.txt` hold seeds that once failed |
 | `crates/zecswap-sim-evm` | The simulated node's EVM: one call or transaction run by revm on a block's state, in a crate of its own so that it builds optimised (Testing, Its seams) |
 | `contracts` | Foundry: `src/ZecSwap.sol` (the windows contract), `test/deployed/ZecSwapLocks.sol` (the lock contract as deployed, kept as a record), `src/ShieldVault.sol` (per-swap payout vaults), `src/Deposits.sol`, `src/Pallas.sol`, `src/Token.sol`; tests: stateful invariants (`test/*.invariants.t.sol`), known answers (`test/Vectors.t.sol`, on Rust-made vectors in `test/vectors`), `test/fork` and `test/ffi`; `test/utils/TestToken.sol` is testnet's tUSD; `test/sim` holds the simulation's stand-ins for Railgun and Relay Adapt |
@@ -69,10 +69,12 @@ No hand-written example tests (Conventions). These stand in for them:
 - **The simulation** (`crates/zecswap-sim`). One seed is one whole forward swap: the real `User` and
   `Settlement` against a simulated Ethereum (the real contracts in an in-process EVM, behind the
   JSON-RPC a node speaks), a simulated maker, relayer and Zcash ledger, on one thread and a paused
-  clock. The seed picks the plan (`Plan::from_seed`): the route (Railgun or an account), public or
+  clock. The seed picks the plan (`Plan::from_seed`): the route (Railgun, an account, or an
+  account the relayer pays for its fee, `to_account`), public or
   private reveals, the open fee and its cap, what the maker does (honest, never readies, vanishes,
   cancels early, keeps the fee, opens less, opens to another note, lies about its deadlines, opens
-  far ahead), a relayer that skips payouts, and the faults: reorgs aimed at blocks that just mined,
+  far ahead), a relayer that skips payouts or pays out to no account (whose swaps the wallet
+  never starts), and the faults: reorgs aimed at blocks that just mined,
   missed slots, delayed and lost transactions, fee swings, node reads that fail, stall or lag a
   block, HTTP answers that are busy, hang or get lost either way, a wallet killed and restarted,
   one that comes back minutes either side of `t0` or `t1`, one that stalls until seconds either
@@ -306,7 +308,8 @@ No hand-written example tests (Conventions). These stand in for them:
   refund. At the end: no open fee over the cap, outside Orchard or built twice; no deposit to terms
   the user didn't agree, with under `MIN_TIME_TO_T0` left or on an opening under `READY_DEPTH`
   blocks deep; no swap called paid on a payout under `READY_DEPTH` blocks deep; a claimed swap
-  carries the user's share and paid the user's note or account in full; a refunded one was swept
+  carries the user's share and paid the user's note or account in full, or the account it named
+  less the relayer's fee; no deposit for a relayer that pays out to no account; a refunded one was swept
   back; a deposit is never left stuck once the weather has cleared. Reverse, every block: the same
   windows and exclusion, no
   transaction carrying either share just reverted, and the relayer never holds the user's share
@@ -460,7 +463,8 @@ No hand-written example tests (Conventions). These stand in for them:
   or the command-line wallet and fails if no seed notices: forward, the ready depth, the opening's
   depth before a deposit, the payout's before a swap is called paid, into Railgun and to an
   account, the claim margin, the deposit deadline,
-  the terms check, the fee cap, the claim window's start, the maker's hour after `t1`; reverse, no
+  the terms check, the fee cap, the claim window's start, the maker's hour after `t1`, a relayer's
+  offer of payouts to an account before a swap that needs one; reverse, no
   ready after a refund,
   the whole deposit before a ready, a ready's life before `t0`, saving a ready's deadline and a
   refund before sending them, no refund while a signed ready may land or before `t1` when ready, the
@@ -554,7 +558,9 @@ No hand-written example tests (Conventions). These stand in for them:
   against none of them here, and whose proofs are a stand-in circuit's signatures, which check no
   merkle path and no note's ownership beyond what the stand-in circuit holds); reverse status,
   swap relayers that serve
-  another deployment, ask over the fee cap or are the maker, the JNI bindings, and of the CLI
+  another deployment, ask over the fee cap (into Railgun or to an account) or are the maker, the
+  JNI bindings, and of the CLI `swap --to 0x… --relayer` (the forward run pays an account through
+  the relayer; the command-line run types `--to` with `--relayer` only for a `0zk` address),
   words typed on a terminal, `status`, `send`, `send-many`, a mainnet directory, a funding and its
   deadline read at one block (a race no seed meets), and a crash inside
   a save itself (a kill lands between steps, never inside a write). Seven of the CLI's rules have no
