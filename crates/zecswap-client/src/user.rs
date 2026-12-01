@@ -82,6 +82,7 @@ pub struct User {
     railgun: RailgunKeys,
     min_time_to_t0: u64,
     max_open_fee: u64,
+    key_branch: u32,
 }
 
 impl User {
@@ -105,7 +106,13 @@ impl User {
             route,
             min_time_to_t0: MIN_TIME_TO_T0,
             max_open_fee: 0,
+            key_branch: 0,
         }
+    }
+
+    pub fn with_key_branch(mut self, branch: u32) -> Self {
+        self.key_branch = branch;
+        self
     }
 
     pub fn with_max_open_fee(mut self, zatoshis: u64) -> Self {
@@ -534,7 +541,7 @@ impl User {
         Ok(derive_user_keys(
             &self.seed,
             self.network.zcash_type(),
-            0,
+            self.key_branch,
             index,
         )?)
     }

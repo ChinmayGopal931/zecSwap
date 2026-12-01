@@ -6,6 +6,7 @@ use orchard::ValuePool;
 pub enum Error {
     InvalidScalar,
     InvalidDerivation,
+    InvalidPhrase(String),
     InvalidPoint,
     InvalidViewingKey,
     DegenerateJointKey,
@@ -22,6 +23,7 @@ impl fmt::Display for Error {
         match self {
             Error::InvalidScalar => f.write_str("scalar is non-canonical or zero"),
             Error::InvalidDerivation => f.write_str("no BIP-32 key at that seed and path"),
+            Error::InvalidPhrase(e) => write!(f, "not a recovery phrase: {e}"),
             Error::InvalidPoint => {
                 f.write_str("point is non-canonical, off the curve, or the identity")
             }

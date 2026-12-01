@@ -1193,6 +1193,17 @@ fn cli_kind(report: &Cli) -> u64 {
     Seed(report.seed).below("cli-kind", 0, 100)
 }
 
+fn reversing(report: &Cli, how: fn(&cli::Reversing) -> bool) -> bool {
+    report.plan.reverse.as_ref().is_some_and(how)
+}
+
+fn reversed(report: &Cli, how: fn(&cli::Reversal) -> bool) -> bool {
+    let ended = report.ended.as_ref();
+    ended
+        .and_then(|ended| ended.reversed.as_ref())
+        .is_some_and(how)
+}
+
 fn finishes(report: &Cli, how: fn(&cli::Finish) -> bool) -> bool {
     let swaps = report.ended.as_ref().map(|ended| ended.swaps.iter());
     swaps.is_some_and(|mut swaps| swaps.any(how))
@@ -1268,6 +1279,74 @@ const CLI: &[Situation<Cli>] = &[
     ("two swaps in one directory", |r| r.plan.swaps > 1),
     ("a swap.json of another version", |r| r.plan.stale),
     ("deposit commands too", |r| r.plan.deposits.is_some()),
+    ("reverse: an honest maker", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::Honest)
+    }),
+    ("reverse: a maker that never pays in", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::NeverDeposits)
+    }),
+    ("reverse: a maker that pays in short", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::DepositsLess)
+    }),
+    ("reverse: a maker that pays in late", |r| {
+        reversing(r, |reverse| {
+            matches!(reverse.mood, ReverseMood::DepositsLate(_))
+        })
+    }),
+    ("reverse: a maker that never claims", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::NeverClaims)
+    }),
+    ("reverse: a maker that claims late", |r| {
+        reversing(r, |reverse| {
+            matches!(reverse.mood, ReverseMood::ClaimsLate(_))
+        })
+    }),
+    ("reverse: funded from the person's account", |r| {
+        reversing(r, |reverse| reverse.funded == cli::Funded::Key)
+    }),
+    (
+        "reverse: funded by another wallet from the printed calls",
+        |r| reversing(r, |reverse| matches!(reverse.funded, cli::Funded::Calls(_))),
+    ),
+    ("reverse: the USDC asked back", |r| {
+        reversing(r, |reverse| reverse.refund_at.is_some())
+    }),
+    ("reverse: the ZEC received", |r| {
+        reversed(r, |end| matches!(end, cli::Reversal::Received(_)))
+    }),
+    ("reverse: refunded", |r| {
+        reversed(r, |end| *end == cli::Reversal::Refunded)
+    }),
+    ("reverse: given up unfunded", |r| {
+        reversed(r, |end| *end == cli::Reversal::Abandoned)
+    }),
+    ("reverse: killed around its ready", |r| {
+        has(r, "the cli was killed before Reverse(Ready)")
+            || has(r, "the cli was killed after Reverse(Ready)")
+    }),
+    ("reverse: killed around its refund", |r| {
+        has(r, "the cli was killed before Reverse(Refund)")
+            || has(r, "the cli was killed after Reverse(Refund)")
+    }),
+    ("restored from the words into an empty folder", |r| {
+        has(r, "the restored wallet has its own account")
+    }),
+    ("reverse: a refund typed in another terminal", |r| {
+        has(r, "in another terminal")
+    }),
+    ("reverse: the refund beside it held off by the lock", |r| {
+        has(r, "beside it failed: another zecswap-cli command")
+    }),
+    ("reverse: killed around receiving the ZEC", |r| {
+        has(r, "the cli was killed before Reverse(ReceiveOut)")
+            || has(r, "the cli was killed after Reverse(Receive)")
+    }),
+    ("reverse: the receiving sweep's broadcast refused", |r| {
+        has(
+            r,
+            "lightwalletd refused the broadcast of Reverse(ReceiveOut)",
+        )
+    }),
     ("calm, no kills", |r| cli_kind(r) < 20),
     ("calm, kills alone", |r| (20..40).contains(&cli_kind(r))),
     ("checked against the same seed unkilled", |r| {

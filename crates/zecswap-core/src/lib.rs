@@ -3,6 +3,7 @@ mod curve;
 mod deposit;
 mod error;
 mod joint;
+mod phrase;
 mod seed;
 mod share;
 mod signer;
@@ -17,6 +18,7 @@ pub use auth::{
 pub use deposit::{DEPOSIT_ACCOUNTS, DepositKey, DepositKeys, derive_deposit_keys};
 pub use error::Error;
 pub use joint::{JointAccount, SpendKey, ViewingKeys};
+pub use phrase::{Phrase, railgun_phrase};
 pub use seed::{UserSwapKeys, derive_maker_share, derive_user_keys};
 pub use share::{PublicShare, SecretShare, ShareProof};
 pub use signer::{sign_pczt, sign_pczt_bytes};

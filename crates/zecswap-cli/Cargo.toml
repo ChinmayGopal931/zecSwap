@@ -12,6 +12,7 @@ alloy-primitives = { version = "1.7", features = ["serde"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,10 +22,12 @@ zcash_address.workspace = true
 zcash_keys = { version = "0.17.0", features = ["orchard"] }
 zcash_protocol.workspace = true
 zip32 = "0.3"
+zip321 = "0.10"
 zecswap-api = { path = "../zecswap-api" }
 zecswap-chain = { path = "../zecswap-chain" }
 zecswap-client = { path = "../zecswap-client" }
 zecswap-core = { path = "../zecswap-core" }
+zeroize.workspace = true
 
 [features]
 sim = []

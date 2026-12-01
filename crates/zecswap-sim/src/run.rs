@@ -734,7 +734,16 @@ impl World {
         let Some(index) = saved.quoted.as_ref().map(|quoted| quoted.index) else {
             return;
         };
-        if !paid_out || shielded_to(&self.chain, id, &self.user_seed, index, amount).is_none() {
+        if !paid_out
+            || shielded_to(
+                &self.chain,
+                id,
+                (&self.user_seed, &self.user_seed, 0),
+                index,
+                amount,
+            )
+            .is_none()
+        {
             fail(format!(
                 "no verified shielded payout for the {amount} claimed (paid out: {paid_out})"
             ));
@@ -745,12 +754,12 @@ impl World {
 pub(crate) fn shielded_to(
     chain: &Chain,
     id: B256,
-    user_seed: &[u8],
+    (user_seed, railgun_seed, branch): (&[u8], &[u8], u32),
     index: u32,
     amount: u128,
 ) -> Option<u128> {
-    let keys = derive_user_keys(user_seed, NetworkType::Test, 0, index).expect("keys");
-    let recipient = RailgunKeys::from_seed(user_seed, 0);
+    let keys = derive_user_keys(user_seed, NetworkType::Test, branch, index).expect("keys");
+    let recipient = RailgunKeys::from_seed(railgun_seed, 0);
     let note = recipient.note(&keys.note_entropy).expect("the user's note");
     let logs = chain.node.logs();
     let mut payouts = logs.iter().filter_map(|logged| {

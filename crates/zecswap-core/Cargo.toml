@@ -8,16 +8,19 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bip0039 = { version = "0.12", default-features = false, features = ["std"] }
 bip32 = { version = "0.6", default-features = false, features = ["secp256k1-ffi"] }
 blake2b_simd.workspace = true
 ff.workspace = true
 group.workspace = true
+hmac = "0.12"
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 orchard.workspace = true
 pasta_curves.workspace = true
 pczt.workspace = true
 rand.workspace = true
 secp256k1 = { version = "0.33", default-features = false }
+sha2 = "0.10"
 sha3 = "0.10"
 zcash_address.workspace = true
 zcash_note_encryption = "0.5.1"

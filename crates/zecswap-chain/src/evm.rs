@@ -426,22 +426,26 @@ pub fn reverse_funding_calls(
     }
     .abi_encode();
     let open = IZecSwap::openReverseCall {
-        terms: ReverseOpenWords {
-            maker: terms.maker.into(),
-            user: terms.user.into(),
-            token: terms.token.into(),
-            amount: terms.amount,
-            makerKey: share_words(&terms.maker_share),
-            userKey: share_words(&terms.user_share),
-            t0: terms.t0,
-            t1: terms.t1,
-            refundNote: terms.refund_note.into(),
-            deadline: terms.deadline,
-        },
+        terms: reverse_open_words(terms),
         signature: signature.to_vec().into(),
     }
     .abi_encode();
     [(terms.token.into(), approve), (contract, open)]
+}
+
+fn reverse_open_words(terms: &ReverseOpen) -> ReverseOpenWords {
+    ReverseOpenWords {
+        maker: terms.maker.into(),
+        user: terms.user.into(),
+        token: terms.token.into(),
+        amount: terms.amount,
+        makerKey: share_words(&terms.maker_share),
+        userKey: share_words(&terms.user_share),
+        t0: terms.t0,
+        t1: terms.t1,
+        refundNote: terms.refund_note.into(),
+        deadline: terms.deadline,
+    }
 }
 
 pub struct Settlement {
@@ -1328,6 +1332,25 @@ impl Settlement {
             .reveal(call, id, terms, Reveal::Refund)
             .await?
             .transaction_hash)
+    }
+
+    pub async fn fund_reverse(
+        &self,
+        terms: &ReverseOpen,
+        signature: &[u8; 65],
+    ) -> Result<B256, Error> {
+        let erc20 = IErc20::new(terms.token.into(), &self.provider);
+        self.submit(erc20.approve(self.contract(), U256::from(terms.amount)))
+            .await?;
+        let call = self
+            .contract
+            .openReverse(reverse_open_words(terms), signature.to_vec().into());
+        Ok(self.submit(call).await?.transaction_hash)
+    }
+
+    pub async fn send_call(&self, to: Address, data: Vec<u8>) -> Result<B256, Error> {
+        let call = CallBuilder::new_raw(&self.provider, data.into()).to(to);
+        Ok(self.submit(call).await?.transaction_hash)
     }
 
     pub async fn add_inventory(&self, token: Address, amount: u128) -> Result<(), Error> {
