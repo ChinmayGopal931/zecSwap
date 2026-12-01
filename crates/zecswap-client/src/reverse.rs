@@ -4,7 +4,7 @@ use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use zecswap_api::reverse::{Authorization, Quote, QuoteRequest, Refund};
 use zecswap_api::{Acceptance, Network, relayer};
-use zecswap_chain::evm::judge::{self, Refusal};
+use zecswap_chain::evm::judge::{self, READY_DEPTH, Refusal};
 use zecswap_chain::evm::{OnChainSwap, Settlement, Stage, reverse_funding_calls, reverse_swap_id};
 use zecswap_chain::zcash::{AccountUuid, Lightwalletd, Wallet};
 use zecswap_core::{
@@ -42,6 +42,7 @@ pub struct ReverseUser {
     relayer: RelayerApi,
     token: Address,
     max_fee: u128,
+    key_branch: u32,
 }
 
 impl ReverseUser {
@@ -65,7 +66,13 @@ impl ReverseUser {
             relayer,
             token,
             max_fee,
+            key_branch: 0,
         }
+    }
+
+    pub fn with_key_branch(mut self, branch: u32) -> Self {
+        self.key_branch = branch;
+        self
     }
 
     pub fn settlement(&self) -> &Settlement {
@@ -154,6 +161,23 @@ impl ReverseUser {
     pub async fn funded(&self, swap: &ReverseSwap) -> Result<bool> {
         let terms = self.terms(swap)?;
         Ok(self.settlement.swap(swap.swap_id, &terms).await?.is_some())
+    }
+
+    pub async fn funded_by(&self, swap: &ReverseSwap) -> Result<(bool, u64)> {
+        let terms = self.terms(swap)?;
+        let (chain, head) = self.settlement.read(swap.swap_id, &terms).await?;
+        Ok((chain.is_some(), head.timestamp))
+    }
+
+    pub async fn paid_out_deep(&self, swap: &ReverseSwap) -> Result<bool> {
+        let terms = self.terms(swap)?;
+        let head = self.settlement.head().await?;
+        let deep = head.number.saturating_sub(READY_DEPTH);
+        let chain = self
+            .settlement
+            .swap_at(swap.swap_id, &terms, deep.into())
+            .await?;
+        Ok(chain.is_some_and(|chain| chain.paid_out))
     }
 
     pub async fn funding(&self, swap: &ReverseSwap) -> Result<(ReverseOpen, [u8; 65])> {
@@ -441,7 +465,7 @@ impl ReverseUser {
         Ok(derive_user_keys(
             &self.seed,
             self.network.zcash_type(),
-            0,
+            self.key_branch,
             index,
         )?)
     }
