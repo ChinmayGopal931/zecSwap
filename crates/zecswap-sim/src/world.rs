@@ -10,7 +10,7 @@ use alloy::providers::bindings::IMulticall3;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol;
 use alloy::sol_types::{SolCall, SolEvent, SolValue};
-use zecswap_chain::evm::{IErc20, IRailgun, Shielded, simulate_wall, wall_now};
+use zecswap_chain::evm::{IErc20, IRailgun, IZecSwap, Shielded, simulate_wall, wall_now};
 use zecswap_core::{NetworkType, PublicShare, SecretShare, SwapContext, Terms, derive_user_keys};
 use zecswap_railgun::{Keys as RailgunKeys, ShieldCiphertext, ShieldNote};
 
@@ -72,7 +72,6 @@ sol! {
     function getSwap(bytes32 id) external view returns (SwapWords);
     function count() external view returns (uint256);
     function shielded(uint256 index) external view returns (ShieldedWords);
-    event PaidTo(bytes32 indexed id, address indexed to, address relayer, uint256 fee);
 }
 
 pub fn wall() -> u64 {
@@ -285,7 +284,7 @@ impl Chain {
             .iter()
             .filter(|l| l.log.address == self.contract)
             .filter_map(|l| {
-                let paid = PaidTo::decode_log(&l.log).ok()?;
+                let paid = IZecSwap::PaidTo::decode_log(&l.log).ok()?;
                 (paid.id == id).then_some((l.tx, paid))
             });
         let Some((tx, paid)) = payouts.next() else {

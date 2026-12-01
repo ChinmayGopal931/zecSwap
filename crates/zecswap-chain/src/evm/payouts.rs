@@ -28,14 +28,21 @@ impl Settlement {
         Ok(!to.is_zero() && !never.contains(&to))
     }
 
-    pub async fn fiat_token_pays(&self, token: Address, to: Address) -> Result<bool, Error> {
+    pub async fn fiat_token_pays(
+        &self,
+        token: Address,
+        parties: &[Address],
+    ) -> Result<bool, Error> {
         let fiat = IFiatToken::new(token, &self.provider);
-        let blacklisted = fiat
-            .isBlacklisted(to)
-            .call()
-            .await
-            .map_err(Error::contract)?;
-        let paused = fiat.paused().call().await.map_err(Error::contract)?;
-        Ok(!blacklisted && !paused)
+        if fiat.paused().call().await.map_err(Error::contract)? {
+            return Ok(false);
+        }
+        for party in parties {
+            let blacklisted = fiat.isBlacklisted(*party).call().await;
+            if blacklisted.map_err(Error::contract)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }

@@ -2,7 +2,7 @@ use alloy::providers::Provider;
 use alloy::rpc::types::{Filter, Log};
 use alloy::sol_types::SolEvent;
 
-use super::{B256, IZecSwap, Settlement};
+use super::{Address, B256, IZecSwap, Settlement};
 use crate::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +11,11 @@ pub enum SwapEventKind {
     Ready,
     Claimed,
     PaidOut,
+    PaidTo {
+        to: Address,
+        relayer: Address,
+        fee: u128,
+    },
     Rescued,
     Refunded,
 }
@@ -22,6 +27,7 @@ impl SwapEventKind {
             Self::Ready => "ready",
             Self::Claimed => "claimed",
             Self::PaidOut => "paid_out",
+            Self::PaidTo { .. } => "paid_to",
             Self::Rescued => "rescued",
             Self::Refunded => "refunded",
         }
@@ -44,6 +50,7 @@ fn signatures() -> Vec<B256> {
         IZecSwap::MarkedReady::SIGNATURE_HASH,
         IZecSwap::Claimed::SIGNATURE_HASH,
         IZecSwap::PaidOut::SIGNATURE_HASH,
+        IZecSwap::PaidTo::SIGNATURE_HASH,
         IZecSwap::Rescued::SIGNATURE_HASH,
         IZecSwap::Refunded::SIGNATURE_HASH,
     ]
@@ -55,12 +62,12 @@ fn decode(log: &Log) -> Option<SwapEvent> {
     }
     let signature = *log.topics().first()?;
     macro_rules! event {
-        ($($name:ident => $kind:ident),+ $(,)?) => {
+        ($($name:ident($event:ident) => $kind:expr),+ $(,)?) => {
             $(if signature == IZecSwap::$name::SIGNATURE_HASH {
-                let decoded = IZecSwap::$name::decode_log_data(log.data()).ok()?;
+                let $event = IZecSwap::$name::decode_log_data(log.data()).ok()?;
                 return Some(SwapEvent {
-                    id: decoded.id,
-                    kind: SwapEventKind::$kind,
+                    id: $event.id,
+                    kind: $kind,
                     transaction_hash: log.transaction_hash?,
                     block_number: log.block_number?,
                     block_hash: log.block_hash?,
@@ -70,8 +77,17 @@ fn decode(log: &Log) -> Option<SwapEvent> {
         };
     }
     event! {
-        Opened => Opened, MarkedReady => Ready, Claimed => Claimed,
-        PaidOut => PaidOut, Rescued => Rescued, Refunded => Refunded,
+        Opened(opened) => SwapEventKind::Opened,
+        MarkedReady(ready) => SwapEventKind::Ready,
+        Claimed(claimed) => SwapEventKind::Claimed,
+        PaidOut(paid) => SwapEventKind::PaidOut,
+        PaidTo(paid) => SwapEventKind::PaidTo {
+            to: paid.to,
+            relayer: paid.relayer,
+            fee: u128::try_from(paid.fee).ok()?,
+        },
+        Rescued(rescued) => SwapEventKind::Rescued,
+        Refunded(refunded) => SwapEventKind::Refunded,
     }
     None
 }

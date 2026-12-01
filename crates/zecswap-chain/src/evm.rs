@@ -92,6 +92,7 @@ sol! {
         event MarkedReady(bytes32 indexed id);
         event Claimed(bytes32 indexed id, uint256 userSecret);
         event PaidOut(bytes32 indexed id, address relayer, uint256 fee);
+        event PaidTo(bytes32 indexed id, address indexed to, address relayer, uint256 fee);
         event Rescued(bytes32 indexed id, address relayer, uint256 fee);
         event Refunded(bytes32 indexed id, uint256 makerSecret);
         struct Swap {
