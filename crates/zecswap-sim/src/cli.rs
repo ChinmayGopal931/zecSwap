@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
+use alloy::sol_types::SolCall;
 use orchard::keys::{FullViewingKey, Scope, SpendingKey};
 use tokio::task::spawn_local;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -103,6 +104,7 @@ pub enum Elsewhere {
     First,
     Late,
     Mistyped(u64),
+    Once,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +264,7 @@ impl Plan {
         let deposits = (roll("deposits", 4) == 0).then(|| Self::deposits(seed, calm));
         let reverse = (roll("reverse", 4) == 0).then(|| Self::reversing(seed, calm));
         let railgun = roll("route", 4) != 0;
+        let swaps = 1 + u32::from(roll("swaps", 4) == 0);
         let mut plan = Self {
             weather: Weather {
                 reorg: up_to("reorg", 20),
@@ -323,7 +326,7 @@ impl Plan {
                 7 => Funds::Short,
                 _ => Funds::Unconfirmed,
             },
-            swaps: 1 + u32::from(roll("swaps", 4) == 0),
+            swaps,
             stale: roll("stale", 12) == 0,
             kills,
             skew: match calm {
@@ -345,6 +348,7 @@ impl Plan {
                 4 if !railgun => Some(Elsewhere::First),
                 5 => Some(Elsewhere::Mistyped(roll("to-mistake", 64))),
                 6 if !railgun => Some(Elsewhere::Mistyped(roll("to-mistake", 64))),
+                7 if swaps > 1 => Some(Elsewhere::Once),
                 _ => None,
             },
         };
@@ -751,6 +755,19 @@ pub(crate) struct Recipients {
     pub mistyped_zcash: Vec<String>,
 }
 
+fn vault_logic(chain: &Chain) -> Address {
+    let call = zecswap_chain::evm::IZecSwap::VAULT_LOGICCall {};
+    let answer = chain
+        .node
+        .view_at(
+            chain.node.head().0,
+            chain.contract,
+            call.abi_encode().into(),
+        )
+        .expect("the contract answers");
+    zecswap_chain::evm::IZecSwap::VAULT_LOGICCall::abi_decode_returns(&answer).expect("an address")
+}
+
 fn mistyped_checksum(account: Address) -> String {
     let written = account.to_string();
     (2..written.len())
@@ -840,6 +857,9 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
             mistyped_checksum(account),
             chain.contract.to_string(),
             crate::world::RAILGUN.to_string(),
+            vault_logic(&chain).to_string(),
+            chain.token.to_string(),
+            Address::ZERO.to_string(),
         ],
         mistyped_railgun: vec![account.to_string(), broken_railgun],
         mistyped_zcash: vec![
@@ -1557,7 +1577,7 @@ impl World {
             let given = self.chain.token_balance(self.elsewhere.account);
             if given != paid_elsewhere {
                 fail(
-                    13,
+                    67,
                     format!(
                         "the account the person gave holds {given} of the {paid_elsewhere} claimed to it"
                     ),

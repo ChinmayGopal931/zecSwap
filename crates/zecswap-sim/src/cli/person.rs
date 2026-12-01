@@ -315,10 +315,7 @@ impl Person {
                 _ => match Self::session(&world) {
                     Ok(mut ctx) => {
                         let user = Self::user(&world, typing);
-                        match swap::paying(&ctx.store, user, to).await {
-                            Ok(user) => swap::drive(&mut ctx, &user, units).await.map(|_| ()),
-                            Err(e) => Err(e),
-                        }
+                        swap::drive(&mut ctx, user, to, units).await.map(|_| ())
                     }
                     Err(e) => Err(anyhow::Error::msg(e)),
                 },
@@ -334,7 +331,6 @@ impl Person {
         self.note(format!(
             "the person types `{what}` in another terminal (typing {typing})"
         ));
-        world.desk.given.replace(None);
         let command = Self::command(world.clone(), typing, what, None);
         let outcome = ended(spawn_local(Skewed::new(world.plan.skew, command)).await);
         let held_off = matches!(&outcome, Typed::Ended(Err(e)) if e.contains(LOCKED));
@@ -448,6 +444,7 @@ impl Person {
                 Some(Elsewhere::Late) if !first && !settled_first => Some(target.clone()),
                 Some(Elsewhere::Mistyped(n)) if first => Some(mistake(mistakes, n)),
                 Some(Elsewhere::Mistyped(_)) if !settled_first => Some(target.clone()),
+                Some(Elsewhere::Once) if swap == 0 && first => Some(target.clone()),
                 _ => None,
             };
             first = false;

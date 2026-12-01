@@ -1002,6 +1002,9 @@ MUTANTS = {
     "cli-recipient-switched": (COMMAND, [
         (CLI_SWAP, "            if given.is_some() && given != saved_to {", "            if false {"),
     ]),
+    "cli-recipient-inherited": (COMMAND, [
+        (CLI_SWAP, "    let saved = load(store)?.filter(|run| !run.finished);\n", "    let saved = load(store)?;\n"),
+    ]),
     "cli-unpayable-account-accepted": (COMMAND, [
         (
             USER,

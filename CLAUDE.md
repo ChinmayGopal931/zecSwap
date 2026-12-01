@@ -42,7 +42,7 @@ ZECSWAP_SIM_SEEDS=0..20000 ZECSWAP_SIM_RUNS=forward,reverse,deposits,guards,zcas
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_RUNS=forward cargo test -p zecswap-sim shrink -- --exact --ignored --nocapture   # a failing seed's plan made as simple as still fails the same way (Testing, Shrinking), kept beside the hunts with the command that replays it; ZECSWAP_SIM_SHRINK=1 has a hunt do so for the first seed of each new way of failing
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_TRACE=1 cargo test -p zecswap-sim story -- --exact --ignored --nocapture   # one seed's plan, verdict and every event (reverse_story for its reverse swap, deposit_story for its deposits, zcash_story for its Zcash wallet, guard_story for its relayer, cli_story for its command-line wallet)
 ZECSWAP_SIM_SEEDS=0..300 cargo test -p zecswap-sim survey -- --exact --ignored --nocapture   # one line a seed: what was planned, how it ended (reverse_survey, deposit_survey, zcash_survey, guard_survey and cli_survey likewise); ZECSWAP_SIM_DIGEST=1 adds a digest of each seed's plan, verdict and whole trace
-scripts/sim-mutants.py 0..150                           # breaks 192 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
+scripts/sim-mutants.py 0..150                           # breaks 193 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
 ZECSWAP_SIM_WORKERS=2 scripts/sim-mutants.py 0..150      # the same lines in the same order, two mutants at once, each in its own copy of the checkout and its target under target/sim-mutants (copy-on-write clones on APFS, which cargo takes as fresh; reflinks or whole copies elsewhere), removed at the end; the workers share CARGO_BUILD_JOBS and ZECSWAP_SIM_THREADS, so each costs a build's and a survey's memory, and on disk only what its builds change (a clone of a 3 GB target costs next to nothing until then); with incremental builds it no longer pays on ten cores, where eight relayer mutants took 231 s on two copies and 267 s on three against 140 s in place
 cargo clippy --workspace --all-targets; cargo fmt --all
 (cd contracts && forge test)                            # FOUNDRY_DISABLE_NIGHTLY_WARNING=1 hides the nightly banner
@@ -256,8 +256,10 @@ No hand-written example tests (Conventions). These stand in for them:
   at the first of each swap, or only after it, which the command refuses while the swap under way
   pays this wallet (the person leaves it off once refused), or first wrong and then right (one
   seed in eight, one in four on the account route): half the time an address of the other route,
-  else a digit that breaks the checksum, the ZecSwap contract, Railgun's proxy, or a `0zk` with a
-  broken checksum. The seed picks the maker as the forward
+  else a digit that breaks the checksum, the ZecSwap contract, Railgun's proxy, the vaults'
+  template, the token, the zero address, or a `0zk` with a broken checksum; and of two swaps, one
+  seed in eight names it at the first typing of the first only, so that the second may not
+  inherit it. The seed picks the maker as the forward
   run does, the route, the open fee (none, within the cap, over it, outside Orchard), the funds (one
   note, only several, short of the fee and deposit together, still unconfirmed when typed), one swap
   or two, a stale `swap.json`, the forward faults, the Zcash run's reorgs, losses, delays, quick
@@ -494,7 +496,8 @@ No hand-written example tests (Conventions). These stand in for them:
   again, forgetting a finished swap's joint account, saving a sweep back before its broadcast, the
   deposit mined before a sweep back and the sweep mined before `finish`, resuming only an
   unfinished run, refusing another version's file, saving the recipient with the quote, refusing
-  another `--to` while a swap is under way, an account the contract never pays, a checksum that
+  another `--to` while a swap is under way, a new swap taking up a finished one's recipient, an
+  account the contract never pays, a checksum that
   fails and a recipient of the other route, paying the account and the Railgun note it names, of
   `deposit`, saving a request and removing it once landed, and of `reverse`, no ready once a
   refund is asked, saving a ready, a refund and the sweep of the ZEC before sending them,

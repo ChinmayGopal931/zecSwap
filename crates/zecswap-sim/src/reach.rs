@@ -1358,6 +1358,9 @@ const CLI: &[Situation<Cli>] = &[
         "--to: a recipient named after the swap began, refused",
         |r| has(r, "the person finishes the swap under way first"),
     ),
+    ("--to: named for the first of two swaps only", |r| {
+        r.plan.to == Some(cli::Elsewhere::Once)
+    }),
     ("--to: a mistyped recipient first", |r| {
         matches!(r.plan.to, Some(cli::Elsewhere::Mistyped(_)))
     }),
