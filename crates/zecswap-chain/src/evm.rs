@@ -4,6 +4,7 @@ mod events;
 pub mod funding;
 pub mod judge;
 mod meter;
+mod payouts;
 pub mod railgun;
 pub use events::{SwapEvent, SwapEventKind};
 pub use meter::{RpcMeter, RpcReport, RpcUsage, endpoint, log_usage};
