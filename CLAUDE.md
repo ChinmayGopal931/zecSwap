@@ -464,7 +464,8 @@ No hand-written example tests (Conventions). These stand in for them:
   depth before a deposit, the payout's before a swap is called paid, into Railgun and to an
   account, the claim margin, the deposit deadline,
   the terms check, the fee cap, the claim window's start, the maker's hour after `t1`, a relayer's
-  offer of payouts to an account before a swap that needs one; reverse, no
+  offer of payouts to an account before a swap that needs one, and signing its fee for one, not
+  the fee into Railgun; reverse, no
   ready after a refund,
   the whole deposit before a ready, a ready's life before `t0`, saving a ready's deadline and a
   refund before sending them, no refund while a signed ready may land or before `t1` when ready, the
@@ -558,7 +559,8 @@ No hand-written example tests (Conventions). These stand in for them:
   against none of them here, and whose proofs are a stand-in circuit's signatures, which check no
   merkle path and no note's ownership beyond what the stand-in circuit holds); reverse status,
   swap relayers that serve
-  another deployment, ask over the fee cap (into Railgun or to an account) or are the maker, the
+  another deployment, ask over the fee cap (into Railgun or to an account), stop paying out to
+  accounts while a swap that needs them runs, or are the maker, the
   JNI bindings, and of the CLI `swap --to 0x… --relayer` (the forward run pays an account through
   the relayer; the command-line run types `--to` with `--relayer` only for a `0zk` address),
   words typed on a terminal, `status`, `send`, `send-many`, a mainnet directory, a funding and its
