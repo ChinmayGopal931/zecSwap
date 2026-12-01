@@ -1328,6 +1328,15 @@ const CLI: &[Situation<Cli>] = &[
         has(r, "the cli was killed before Reverse(Refund)")
             || has(r, "the cli was killed after Reverse(Refund)")
     }),
+    ("restored from the words into an empty folder", |r| {
+        has(r, "the restored wallet has its own account")
+    }),
+    ("reverse: a refund typed in another terminal", |r| {
+        has(r, "in another terminal")
+    }),
+    ("reverse: the refund beside it held off by the lock", |r| {
+        has(r, "beside it failed: another zecswap-cli command")
+    }),
     ("reverse: killed around receiving the ZEC", |r| {
         has(r, "the cli was killed before Reverse(ReceiveOut)")
             || has(r, "the cli was killed after Reverse(Receive)")

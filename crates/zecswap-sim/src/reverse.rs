@@ -732,7 +732,7 @@ impl World {
                     || shielded_to(
                         &self.chain,
                         id,
-                        (&self.user_seed, &self.user_seed),
+                        (&self.user_seed, &self.user_seed, 0),
                         index,
                         terms.amount,
                     )

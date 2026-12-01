@@ -15,6 +15,7 @@ use tokio::task::spawn_local;
 use tokio::time::{Instant, sleep, sleep_until};
 use zcash_protocol::consensus::{Network, NetworkUpgrade, Parameters};
 use zecswap_api::relayer::deposit_fee;
+use zecswap_chain::evm::judge::READY_DEPTH;
 use zecswap_chain::evm::{Settlement, simulate_wall};
 use zecswap_chain::zcash::UnifiedSpendingKey;
 use zecswap_cli::store::Seed as WalletSeed;
@@ -55,6 +56,7 @@ const UNTRUSTED: u64 = 10;
 const OWN: usize = 0;
 const CLAIMED: u8 = 3;
 const REFUNDED: u8 = 4;
+const CONFIRMED: u32 = 9;
 const SHORT_REST: u64 = 120;
 const DEPOSIT_TIME: u64 = 40 * 60;
 const REVERSE_TIME: u64 = REVERSE_TO_T0 + REVERSE_T0_TO_T1 + 75 * 60;
@@ -106,6 +108,7 @@ pub struct Reversing {
     pub service: ReverseService,
     pub funded: Funded,
     pub refund_at: Option<u64>,
+    pub alongside: bool,
     pub kills: Vec<Kill>,
 }
 
@@ -131,6 +134,7 @@ pub struct Plan {
     pub clears: u64,
     pub deposits: Option<Deposits>,
     pub reverse: Option<Reversing>,
+    pub restore: bool,
 }
 
 fn reachable(mood: Mood, fee: Fee, max_open_fee: u64) -> Vec<Step> {
@@ -200,6 +204,7 @@ impl Plan {
             clears: 0,
             deposits: None,
             reverse: None,
+            restore: false,
         }
     }
 
@@ -318,6 +323,7 @@ impl Plan {
             },
             deposits,
             reverse,
+            restore: roll("restore", 8) == 0,
         };
         let focus = match kind {
             40.. => roll("focus", 20),
@@ -478,6 +484,7 @@ impl Plan {
                 _ => Funded::Key,
             },
             refund_at: (pick("refund", 0, 6) == 0).then(|| 60 + pick("refund-at", 0, 40 * 60)),
+            alongside: pick("alongside", 0, 2) == 0,
             kills,
         }
     }
@@ -511,16 +518,18 @@ impl Plan {
                 Aim::Ready(after) => format!("{after}s into the claim"),
                 Aim::Refunded(after) => format!("{after}s into the sweep"),
                 Aim::Unsent(step) => format!("{step:?} refused"),
+                Aim::Alongside(at) => format!("a refund beside it at {at}s"),
             })
             .collect();
         format!(
-            "{:?} {} fee {:?} funds {:?}{}{}{}{} kills [{}]",
+            "{:?} {} fee {:?} funds {:?}{}{}{}{}{} kills [{}]",
             self.mood,
             if self.railgun { "railgun" } else { "account" },
             self.fee,
             self.funds,
             if self.swaps > 1 { " two swaps" } else { "" },
             if self.stale { " stale file" } else { "" },
+            if self.restore { " restored" } else { "" },
             if self.deposits.is_some() {
                 " deposits"
             } else {
@@ -533,9 +542,10 @@ impl Plan {
                     reverse.mood,
                     reverse.service,
                     reverse.funded,
-                    reverse
-                        .refund_at
-                        .map_or(String::new(), |at| format!(" refund at {at}s"))
+                    reverse.refund_at.map_or(String::new(), |at| format!(
+                        " refund at {at}s{}",
+                        if reverse.alongside { " beside it" } else { "" }
+                    ))
                 )),
             kills.join(", ")
         )
@@ -550,7 +560,7 @@ impl Plan {
     }
 
     fn notes(&self) -> Vec<u64> {
-        let swaps = u64::from(self.swaps);
+        let swaps = u64::from(self.swaps + u32::from(self.restore));
         let deposit = u64::from(self.units) * UNIT_ZAT;
         match self.funds {
             Funds::One | Funds::Unconfirmed => vec![swaps * self.need() + 500_000],
@@ -580,9 +590,16 @@ impl Plan {
     }
 
     pub(crate) fn twinned(&self) -> bool {
-        let short = self.kills.iter().all(|kill| kill.rest <= SHORT_REST);
-        let fixed = self.mood != Mood::CancelsEarly && self.deposits.is_none();
-        self.calm() && !self.kills.is_empty() && short && fixed
+        let reverse_kills = self.reverse.iter().flat_map(|reverse| &reverse.kills);
+        let kills: Vec<&Kill> = self.kills.iter().chain(reverse_kills).collect();
+        let short = kills.iter().all(|kill| kill.rest <= SHORT_REST);
+        let fixed = self.mood != Mood::CancelsEarly
+            && self.deposits.is_none()
+            && self
+                .reverse
+                .as_ref()
+                .is_none_or(|reverse| reverse.refund_at.is_none());
+        self.calm() && !kills.is_empty() && short && fixed
     }
 }
 
@@ -623,6 +640,10 @@ pub fn run_with(seed: u64, plan: Plan) -> Report<Plan, Ended> {
     if plan.twinned() && report.failures.is_empty() {
         let unkilled = Plan {
             kills: Vec::new(),
+            reverse: plan.reverse.clone().map(|reverse| Reversing {
+                kills: Vec::new(),
+                ..reverse
+            }),
             ..plan.clone()
         };
         let twin = paused(seed, unkilled, simulate);
@@ -661,9 +682,27 @@ pub(crate) struct World {
     pub scratch: Scratch,
     pub start: Instant,
     pub born: Cell<bool>,
+    pub born_at: Cell<u32>,
+    pub unmade: Cell<bool>,
+    pub concurrent: Cell<bool>,
+    pub branches: (u32, u32),
     pub typed: Cell<u32>,
     pub killed: Cell<u32>,
     pub settles: Cell<u64>,
+}
+
+fn branches(seed: Seed) -> (u32, u32) {
+    let pick = |n| 1 + seed.below("cli-key-branch", n, (1 << 31) - 1) as u32;
+    let first = pick(0);
+    let second = pick(1);
+    (
+        first,
+        if second == first {
+            first % ((1 << 31) - 1) + 1
+        } else {
+            second
+        },
+    )
 }
 
 pub(crate) struct ReverseWorld {
@@ -904,6 +943,10 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         scratch,
         start,
         born: Cell::new(false),
+        born_at: Cell::new(0),
+        unmade: Cell::new(false),
+        concurrent: Cell::new(false),
+        branches: branches(seed),
         typed: Cell::new(0),
         killed: Cell::new(0),
         settles: Cell::new(0),
@@ -1041,8 +1084,8 @@ impl World {
         )
     }
 
-    fn share(&self, index: u32) -> SecretShare {
-        derive_user_keys(&self.cli_seed.zcash, NetworkType::Test, 0, index)
+    fn share(&self, branch: u32, index: u32) -> SecretShare {
+        derive_user_keys(&self.cli_seed.zcash, NetworkType::Test, branch, index)
             .expect("the user's keys")
             .share
     }
@@ -1076,25 +1119,37 @@ impl World {
             }
             by_quote.entry(id).or_default().push(each);
         }
-        let mut indices: BTreeMap<u32, BTreeSet<B256>> = BTreeMap::new();
+        if self.unmade.get() {
+            fail(65, "`init` never made the wallet's account".into());
+        }
+        if self.concurrent.get() {
+            fail(
+                66,
+                "a command worked in the directory while another was working in it".into(),
+            );
+        }
+        let mut indices: BTreeMap<(u32, u32), BTreeSet<B256>> = BTreeMap::new();
         for (id, saves) in &by_quote {
             for save in saves {
                 if let Some(index) = desk::index_of(&save.run) {
-                    indices.entry(index).or_default().insert(*id);
+                    indices.entry((save.branch, index)).or_default().insert(*id);
                 }
             }
         }
         let reversed = self.desk.reversed.borrow().clone();
         for save in &reversed {
             let swap = &save.reverse.swap;
-            indices.entry(swap.index).or_default().insert(swap.swap_id);
+            indices
+                .entry((save.branch, swap.index))
+                .or_default()
+                .insert(swap.swap_id);
         }
-        for (index, ids) in &indices {
+        for ((branch, index), ids) in &indices {
             if ids.len() > 1 {
                 fail(
                     1,
                     format!(
-                        "{} swaps of one directory share the index {index}",
+                        "{} swaps share the keys of index {index} on key branch {branch}",
                         ids.len()
                     ),
                 );
@@ -1146,6 +1201,7 @@ impl World {
         let mut paid_account = 0;
         for id in &quotes {
             let saves = &by_quote[id];
+            let branch = saves.first().map_or(0, |save| save.branch);
             let last = &saves.last().expect("a save").run;
             let swap_id = saves.iter().find_map(|save| desk::swap_id(&save.run));
             let opened =
@@ -1187,7 +1243,7 @@ impl World {
             let recorded = swap_id.map(|swap_id| self.chain.recorded(swap_id));
             let stage = recorded.map(|recorded| recorded.stage);
             if let (Some(_), Some(recorded)) = (opened, recorded) {
-                let z = self.share(index);
+                let z = self.share(branch, index);
                 let word = z.to_be_bytes();
                 let shown = published
                     .iter()
@@ -1239,7 +1295,7 @@ impl World {
                                 shielded_to(
                                     &self.chain,
                                     opened.id,
-                                    (&self.cli_seed.zcash, &self.cli_seed.railgun),
+                                    (&self.cli_seed.zcash, &self.cli_seed.railgun, branch),
                                     index,
                                     amount,
                                 )?
@@ -1288,6 +1344,22 @@ impl World {
                     11,
                     format!(
                         "swap #{index} is marked finished and its joint account still holds {left} the wallet no longer looks at"
+                    ),
+                );
+            }
+            let done = saves.iter().find(|save| desk::finished(&save.run));
+            let sweep = done.and_then(|done| Some((done.tip, done.run.sweep?)));
+            if let Some((tip, txid)) = sweep
+                && self
+                    .ledger
+                    .mined(&txid)
+                    .is_none_or(|mined| tip < mined + CONFIRMED)
+            {
+                fail(
+                    64,
+                    format!(
+                        "swap #{index} was finished before its sweep back had {} confirmations",
+                        CONFIRMED + 1
                     ),
                 );
             }
@@ -1444,10 +1516,19 @@ impl World {
                 fail(25, "the other version's swap.json was lost".into());
             }
         }
+        let branch = zecswap_cli::store::Store::new(&self.scratch.0)
+            .key_branch()
+            .unwrap_or(0);
         let used: BTreeSet<u32> = kept
             .iter()
+            .filter(|save| save.branch == branch)
             .filter_map(|save| desk::index_of(&save.run))
-            .chain(reversed.iter().map(|save| save.reverse.swap.index))
+            .chain(
+                reversed
+                    .iter()
+                    .filter(|save| save.branch == branch)
+                    .map(|save| save.reverse.swap.index),
+            )
             .collect();
         let next = self.desk.read::<u32>(desk::NEXT_INDEX).unwrap_or(0);
         if used.iter().any(|index| *index >= next) {
@@ -1507,6 +1588,7 @@ impl World {
         };
         let swap = &last.reverse.swap;
         let (id, index) = (swap.swap_id, swap.index);
+        let branch = saves.first().map_or(0, |save| save.branch);
         let (t0, t1) = (swap.quote.ready_deadline, swap.quote.refund_after);
         let open_at = |block: u64| self.chain.recorded_at(id, block).stage == 1;
         let deadlines = || {
@@ -1610,20 +1692,23 @@ impl World {
         let joint = escrow
             .as_ref()
             .and_then(|escrow| self.seen.key(&escrow.joint));
-        let received: u64 = joint.map_or(0, |key| {
+        let (received, short) = joint.map_or((0, false), |key| {
             let notes = self.ledger.everything(key);
-            let spends = self.ledger.facts().into_iter().filter(|fact| {
-                fact.mined.is_some()
-                    && notes
-                        .iter()
-                        .any(|note| fact.nullifiers.contains(&note.nullifier))
-            });
-            spends
-                .map(|fact| {
-                    let paid = self.ledger.paid_by(fact.ordinal, OWN);
-                    paid.iter().map(|(_, value)| value).sum::<u64>()
-                })
-                .sum()
+            let mut swept = (0, false);
+            for fact in self.ledger.facts() {
+                let spent: u64 = notes
+                    .iter()
+                    .filter(|note| fact.nullifiers.contains(&note.nullifier))
+                    .map(|note| note.value)
+                    .sum();
+                if fact.mined.is_none() || spent == 0 {
+                    continue;
+                }
+                let paid = self.ledger.paid_by(fact.ordinal, OWN);
+                let paid: u64 = paid.iter().map(|(_, value)| value).sum();
+                swept = (swept.0 + paid, swept.1 || paid + fact.fee != spent);
+            }
+            swept
         });
         let finished = last.reverse.finished;
         let reversal = match (finished, recorded.stage) {
@@ -1644,14 +1729,55 @@ impl World {
         let deposit = escrow.as_ref().map_or(0, |escrow| escrow.deposit_zat);
         if let Reversal::Received(received) = reversal {
             let left = joint.map_or(0, |key| self.seen.unspent(key, 1));
-            if received == 0 || received > deposit || left > 0 {
+            if received == 0 || received > deposit || left > 0 || short {
                 fail(
                     46,
                     format!(
-                        "reverse swap #{index} was claimed, and {received} of its {deposit} reached the wallet, {left} left behind"
+                        "reverse swap #{index} was claimed, and {received} of its {deposit} reached the wallet, {left} left behind{}",
+                        if short {
+                            ", less than all it held but the fee"
+                        } else {
+                            ""
+                        }
                     ),
                 );
             }
+        }
+        if let Some(done) = saves.iter().find(|save| save.reverse.finished) {
+            let recorded = self.chain.recorded_at(id, done.at);
+            let deep = self
+                .chain
+                .recorded_at(id, done.at.saturating_sub(READY_DEPTH));
+            if recorded.stage == REFUNDED && !deep.paid_out {
+                fail(
+                    61,
+                    format!(
+                        "reverse swap #{index} was finished as refunded before its payout was {READY_DEPTH} blocks deep"
+                    ),
+                );
+            }
+            let sweep = done.reverse.receive;
+            let mined = sweep.and_then(|txid| self.ledger.mined(&txid));
+            if recorded.stage == CLAIMED && mined.is_none_or(|mined| done.tip < mined + CONFIRMED) {
+                fail(
+                    62,
+                    format!(
+                        "reverse swap #{index} was finished before its sweep had {} confirmations",
+                        CONFIRMED + 1
+                    ),
+                );
+            }
+        }
+        let asked = saves
+            .iter()
+            .position(|save| save.reverse.refund_wanted && !save.reverse.accepted);
+        if asked.is_some_and(|asked| saves[asked..].iter().any(|save| save.reverse.accepted)) {
+            fail(
+                63,
+                format!(
+                    "reverse swap #{index} was accepted after the person asked for the USDC back"
+                ),
+            );
         }
         if reversal == Reversal::Refunded && reversing.plan.service != ReverseService::SkipsPayouts
         {
@@ -1659,7 +1785,7 @@ impl World {
             let held = shielded_to(
                 &self.chain,
                 id,
-                (&self.cli_seed.zcash, &self.cli_seed.railgun),
+                (&self.cli_seed.zcash, &self.cli_seed.railgun, branch),
                 index,
                 amount,
             );

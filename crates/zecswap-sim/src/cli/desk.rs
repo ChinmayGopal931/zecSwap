@@ -8,7 +8,7 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use zecswap_api::Quote;
 use zecswap_api::relayer::ShieldDeposit;
 use zecswap_chain::evm::wall_now;
-use zecswap_cli::store::{Fuse, Touch};
+use zecswap_cli::store::{Fuse, Store, Touch};
 
 use crate::lightwallet::ledger::Ledger;
 use crate::node::Node;
@@ -91,6 +91,7 @@ pub enum Aim {
     Ready(u64),
     Refunded(u64),
     Unsent(Step),
+    Alongside(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub struct Kept {
     pub wall: u64,
     pub tip: u32,
     pub run: Run,
+    pub branch: u32,
 }
 
 pub struct Desk {
@@ -173,7 +175,9 @@ impl Reverse {
 pub struct Reversed {
     pub wall: u64,
     pub at: u64,
+    pub tip: u32,
     pub reverse: Reverse,
+    pub branch: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -204,6 +208,8 @@ pub struct Run {
     pub progress: Progress,
     pub joint_account: Option<IgnoredAny>,
     pub deposit: Option<[u8; 32]>,
+    #[serde(default)]
+    pub sweep: Option<[u8; 32]>,
     pub finished: bool,
 }
 
@@ -349,17 +355,27 @@ impl Desk {
             return;
         };
         let (wall, tip) = (wall_now(), self.ledger.tip().0);
+        let branch = Store::new(&self.dir).key_branch().unwrap_or(0);
         match value {
             Kind::Pending(pending) => {
                 let at = self.start.elapsed().as_millis() as u64;
                 self.pending.borrow_mut().push((at, pending));
             }
-            Kind::Run(run) => self.kept.borrow_mut().push(Kept { wall, tip, run }),
+            Kind::Run(run) => self.kept.borrow_mut().push(Kept {
+                wall,
+                tip,
+                run,
+                branch,
+            }),
             Kind::Reverse(reverse) => {
                 let at = self.node.head().0;
-                self.reversed
-                    .borrow_mut()
-                    .push(Reversed { wall, at, reverse });
+                self.reversed.borrow_mut().push(Reversed {
+                    wall,
+                    at,
+                    tip,
+                    reverse,
+                    branch,
+                });
             }
             Kind::Nothing => {}
         }

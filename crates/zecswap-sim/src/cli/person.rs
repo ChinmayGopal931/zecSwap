@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt;
+use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -11,9 +10,10 @@ use tokio::time::{Instant, sleep, sleep_until};
 use zecswap_chain::evm::Settlement;
 use zecswap_chain::zcash::{Prover, Wallet};
 use zecswap_cli::store::Store;
-use zecswap_cli::{Session, deposit, reverse, swap};
+use zecswap_cli::{Session, deposit, reverse, swap, wallet};
 use zecswap_client::reverse::{ReverseSwap, ReverseUser};
 use zecswap_client::{DepositDeployment, Depositor, MakerApi, RelayerApi, Route, User};
+use zecswap_core::Phrase;
 
 use super::desk::{self, Aim, Kill, REVERSE, STATE, Tear};
 use super::{Funded, MAX_FEE, World};
@@ -21,6 +21,8 @@ use crate::panics::{Killed, Unsent};
 use crate::world::{CHAIN_ID, Skewed};
 
 const PATIENCE: u32 = 6;
+const INIT_ATTEMPTS: u64 = 30;
+const LOCKED: &str = "another zecswap-cli command is working in this data directory";
 const MOST_TYPINGS: u32 = 40;
 const CLAIM_RELAYER_FEE: u128 = 2_000_000;
 const REFUND_RELAYER_FEE: u128 = 2 * crate::relayer::FEE;
@@ -107,6 +109,13 @@ impl Person {
             route,
         )
         .with_max_open_fee(world.plan.max_open_fee)
+        .with_key_branch(Self::branch(world))
+    }
+
+    fn branch(world: &World) -> u32 {
+        Store::new(&world.scratch.0)
+            .key_branch()
+            .expect("the folder's key branch")
     }
 
     fn reverse_user(world: &World, typing: u32) -> Option<ReverseUser> {
@@ -115,16 +124,19 @@ impl Person {
             .seed()
             .expect("the seed file init wrote");
         let name = format!("cli-reverse-{typing}");
-        Some(ReverseUser::new(
-            &seed.zcash,
-            &seed.railgun,
-            zecswap_api::Network::Testnet,
-            Settlement::over(world.chain.node.rpc(&name), world.chain.contract, None),
-            MakerApi::over("http://reverse-maker.sim", reversing.maker_wire.clone()),
-            RelayerApi::over("http://reverse-relayer.sim", reversing.relayer_wire.clone()),
-            world.chain.token,
-            REFUND_RELAYER_FEE,
-        ))
+        Some(
+            ReverseUser::new(
+                &seed.zcash,
+                &seed.railgun,
+                zecswap_api::Network::Testnet,
+                Settlement::over(world.chain.node.rpc(&name), world.chain.contract, None),
+                MakerApi::over("http://reverse-maker.sim", reversing.maker_wire.clone()),
+                RelayerApi::over("http://reverse-relayer.sim", reversing.relayer_wire.clone()),
+                world.chain.token,
+                REFUND_RELAYER_FEE,
+            )
+            .with_key_branch(Self::branch(world)),
+        )
     }
 
     fn funder(world: &World, name: &str) -> Option<Settlement> {
@@ -156,41 +168,60 @@ impl Person {
         ))
     }
 
-    fn words(world: &World) -> String {
-        let phrase = world.cli_seed.phrase.as_ref().expect("a seed of words");
-        format!("{}\n", phrase.words())
-    }
-
     async fn init(&self) {
         let world = &self.world;
-        let path = world.scratch.0.join("seed");
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .and_then(|mut file| file.write_all(Self::words(world).as_bytes()));
-        written.expect("a seed file");
-        for attempt in 0u64.. {
+        if !self.make_wallet(None, world.branches.0).await {
+            return;
+        }
+        world.born_at.set(world.ledger.tip().0);
+        self.note("the wallet has its own account".into());
+        world.born.set(true);
+    }
+
+    async fn make_wallet(&self, birthday: Option<u32>, branch: u32) -> bool {
+        let world = &self.world;
+        let words = world.cli_seed.phrase.as_ref().expect("a seed of words");
+        for attempt in 0u64..INIT_ATTEMPTS {
+            let phrase = Phrase::parse(words.words()).expect("the seed's words");
             let made = match Self::session(world) {
-                Ok(mut ctx) => ctx
-                    .wallet
-                    .create_account(&mut ctx.client, &world.cli_seed.zcash, "zecswap-cli")
+                Ok(mut ctx) => wallet::init_with(&mut ctx, Some(phrase), birthday, branch)
                     .await
                     .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                    .map_err(|e| format!("{e:#}")),
                 Err(e) => Err(e),
             };
             match made {
-                Ok(()) => break,
+                Ok(()) => return true,
                 Err(e) => {
                     self.note(format!("init failed: {}", brief(&e)));
                     sleep(Duration::from_secs(20 + 10 * attempt.min(6))).await;
                 }
             }
         }
-        self.note("the wallet has its own account".into());
-        world.born.set(true);
+        self.note("the person gives up on init".into());
+        world.unmade.set(true);
+        false
+    }
+
+    async fn restore(&self) {
+        let world = &self.world;
+        self.note("the person restores the recovery words into an empty folder".into());
+        for name in [
+            "seed",
+            "swap-keys.json",
+            "swap.json",
+            "reverse.json",
+            "next-swap-index.json",
+            "wallet.sqlite",
+            "wallet.sqlite-wal",
+            "wallet.sqlite-shm",
+        ] {
+            let _ = std::fs::remove_file(world.scratch.0.join(name));
+        }
+        let birthday = world.born_at.get().saturating_sub(10);
+        if self.make_wallet(Some(birthday), world.branches.1).await {
+            self.note("the restored wallet has its own account".into());
+        }
     }
 
     fn rest(&self, typing: u32) -> u64 {
@@ -233,7 +264,9 @@ impl Person {
             }
         };
         match aim {
-            Some(Aim::At(after)) => sleep_until(typed + Duration::from_secs(after)).await,
+            Some(Aim::At(after) | Aim::Alongside(after)) => {
+                sleep_until(typed + Duration::from_secs(after)).await
+            }
             Some(Aim::Ready(after)) => {
                 watch(|(stage, late)| stage == 2 || (stage == 1 && late)).await;
                 sleep(Duration::from_secs(after)).await;
@@ -246,67 +279,92 @@ impl Person {
         }
     }
 
+    fn command(
+        world: Rc<World>,
+        typing: u32,
+        what: &'static str,
+    ) -> impl Future<Output = Result<(), String>> {
+        let units = world.plan.units;
+        async move {
+            let ran: anyhow::Result<()> = match what {
+                "deposit" => {
+                    let store = Store::fused(&world.scratch.0, world.desk.fuse());
+                    let depositor = Self::depositor(&world, typing).expect("a deposits world");
+                    deposit::drive(&store, &depositor).await.map(|_| ())
+                }
+                "reverse" | "reverse --refund" => match Self::session(&world) {
+                    Ok(mut ctx) => {
+                        let user = Self::reverse_user(&world, typing).expect("a reverse world");
+                        let reversing = world.reversing.as_ref().expect("a reverse world");
+                        let funder = match reversing.plan.funded {
+                            Funded::Key => Self::funder(&world, &format!("cli-funder-{typing}")),
+                            Funded::Calls(_) => None,
+                        };
+                        let funding = reverse::Funding {
+                            funder,
+                            json: false,
+                        };
+                        let refund = what == "reverse --refund";
+                        reverse::drive(&mut ctx, &user, &funding, units, refund)
+                            .await
+                            .map(|_| ())
+                    }
+                    Err(e) => Err(anyhow::Error::msg(e)),
+                },
+                _ => match Self::session(&world) {
+                    Ok(mut ctx) => {
+                        let user = Self::user(&world, typing);
+                        swap::drive(&mut ctx, &user, units).await.map(|_| ())
+                    }
+                    Err(e) => Err(anyhow::Error::msg(e)),
+                },
+            };
+            ran.map_err(|e| format!("{e:#}"))
+        }
+    }
+
+    async fn beside(&self, what: &'static str) {
+        let world = self.world.clone();
+        let typing = world.typed.get() + 1;
+        world.typed.set(typing);
+        self.note(format!(
+            "the person types `{what}` in another terminal (typing {typing})"
+        ));
+        let command = Self::command(world.clone(), typing, what);
+        let outcome = ended(spawn_local(Skewed::new(world.plan.skew, command)).await);
+        let held_off = matches!(&outcome, Typed::Ended(Err(e)) if e.contains(LOCKED));
+        world.concurrent.set(world.concurrent.get() || !held_off);
+        match outcome {
+            Typed::Ended(Ok(())) => self.note(format!("`{what}` beside it ended")),
+            Typed::Ended(Err(e)) => self.note(format!("`{what}` beside it failed: {}", brief(&e))),
+            Typed::Killed | Typed::Unsent => self.note(format!("`{what}` beside it was stopped")),
+        }
+    }
+
     async fn typed(&self, kill: Option<Kill>, what: &'static str) -> Typed {
         let world = self.world.clone();
         let typing = world.typed.get() + 1;
         world.typed.set(typing);
         self.note(format!("the person types `{what}` (typing {typing})"));
         let tear = self.arm(kill);
-        let skew = world.plan.skew;
-        let units = world.plan.units;
-        let command = {
-            let world = world.clone();
-            async move {
-                let ran: anyhow::Result<()> = match what {
-                    "deposit" => {
-                        let store = Store::fused(&world.scratch.0, world.desk.fuse());
-                        let depositor = Self::depositor(&world, typing).expect("a deposits world");
-                        deposit::drive(&store, &depositor).await.map(|_| ())
-                    }
-                    "reverse" | "reverse --refund" => match Self::session(&world) {
-                        Ok(mut ctx) => {
-                            let user = Self::reverse_user(&world, typing).expect("a reverse world");
-                            let reversing = world.reversing.as_ref().expect("a reverse world");
-                            let funder = match reversing.plan.funded {
-                                Funded::Key => {
-                                    Self::funder(&world, &format!("cli-funder-{typing}"))
-                                }
-                                Funded::Calls(_) => None,
-                            };
-                            let funding = reverse::Funding {
-                                funder,
-                                json: false,
-                            };
-                            let refund = what == "reverse --refund";
-                            reverse::drive(&mut ctx, &user, &funding, units, refund)
-                                .await
-                                .map(|_| ())
-                        }
-                        Err(e) => Err(anyhow::Error::msg(e)),
-                    },
-                    _ => match Self::session(&world) {
-                        Ok(mut ctx) => {
-                            let user = Self::user(&world, typing);
-                            swap::drive(&mut ctx, &user, units).await.map(|_| ())
-                        }
-                        Err(e) => Err(anyhow::Error::msg(e)),
-                    },
-                };
-                ran.map_err(|e| format!("{e:#}"))
-            }
-        };
-        let mut task = spawn_local(Skewed::new(skew, command));
+        let command = Self::command(world.clone(), typing, what);
+        let mut task = spawn_local(Skewed::new(world.plan.skew, command));
         let aimed = self.aimed(kill, Instant::now());
         tokio::pin!(aimed);
         let typed = tokio::select! {
             biased;
             outcome = &mut task => ended(outcome),
             () = &mut aimed => {
+                let aim = kill.map(|kill| kill.aim);
+                if matches!(aim, Some(Aim::Alongside(_))) {
+                    self.beside("reverse --refund").await;
+                }
                 task.abort();
                 let _ = task.await;
-                let how = match kill.map(|kill| kill.aim) {
+                let how = match aim {
                     Some(Aim::Ready(_)) => "during the claim",
                     Some(Aim::Refunded(_)) => "during the sweep back",
+                    Some(Aim::Alongside(_)) => "after the refund typed beside it",
                     _ => "by the clock",
                 };
                 self.note(format!("the cli was killed {how}"));
@@ -340,52 +398,62 @@ impl Person {
         let mut kills = world.plan.kills.clone();
         let mut done = BTreeSet::new();
         for swap in 0..world.plan.swaps {
-            let mut fruitless = 0;
-            for _ in 0..MOST_TYPINGS {
-                let kill = kills.first().copied();
-                let typed = self.typed(kill, "swap").await;
-                let rest = match typed {
-                    Typed::Killed => {
-                        kills.remove(0);
-                        kill.map_or(0, |kill| kill.rest)
-                    }
-                    Typed::Unsent => {
-                        kills.remove(0);
-                        self.rest(world.typed.get())
-                    }
-                    Typed::Ended(Err(e)) if e.contains("another version's") => {
-                        let finished = world.scratch.0.join(format!("{STATE}.finished-{swap}"));
-                        let _ = std::fs::rename(world.scratch.0.join(STATE), finished);
-                        self.note("the person renames the other version's swap.json".into());
-                        5
-                    }
-                    Typed::Ended(_) => self.rest(world.typed.get()),
-                };
-                if let Some(quote) = self.finished_quote()
-                    && done.insert(quote)
-                {
-                    break;
-                }
-                let open = self.world.desk.read::<desk::Run>(STATE).is_some_and(|run| {
-                    let quote = desk::quote_id(&run);
-                    !desk::finished(&run) && quote.is_none_or(|quote| !done.contains(&quote))
-                });
-                fruitless = match open {
-                    true => 0,
-                    false => fruitless + 1,
-                };
-                if fruitless >= PATIENCE {
-                    self.note("the person gives up on this swap".into());
-                    break;
-                }
-                sleep(Duration::from_secs(rest)).await;
-            }
+            self.swap_once(swap, &mut kills, &mut done).await;
             let between = world.seed.between("cli-between", u64::from(swap), 30, 600);
             sleep(Duration::from_secs(between)).await;
         }
         self.reverses().await;
+        if world.plan.restore {
+            self.restore().await;
+            self.swap_once(world.plan.swaps, &mut kills, &mut done)
+                .await;
+        }
         self.note("the person is done swapping".into());
         world.settles.set(world.settles.get() + 1);
+    }
+
+    async fn swap_once(&self, swap: u32, kills: &mut Vec<Kill>, done: &mut BTreeSet<B256>) {
+        let world = self.world.clone();
+        let mut fruitless = 0;
+        for _ in 0..MOST_TYPINGS {
+            let kill = kills.first().copied();
+            let typed = self.typed(kill, "swap").await;
+            let rest = match typed {
+                Typed::Killed => {
+                    kills.remove(0);
+                    kill.map_or(0, |kill| kill.rest)
+                }
+                Typed::Unsent => {
+                    kills.remove(0);
+                    self.rest(world.typed.get())
+                }
+                Typed::Ended(Err(e)) if e.contains("another version's") => {
+                    let finished = world.scratch.0.join(format!("{STATE}.finished-{swap}"));
+                    let _ = std::fs::rename(world.scratch.0.join(STATE), finished);
+                    self.note("the person renames the other version's swap.json".into());
+                    5
+                }
+                Typed::Ended(_) => self.rest(world.typed.get()),
+            };
+            if let Some(quote) = self.finished_quote()
+                && done.insert(quote)
+            {
+                break;
+            }
+            let open = self.world.desk.read::<desk::Run>(STATE).is_some_and(|run| {
+                let quote = desk::quote_id(&run);
+                !desk::finished(&run) && quote.is_none_or(|quote| !done.contains(&quote))
+            });
+            fruitless = match open {
+                true => 0,
+                false => fruitless + 1,
+            };
+            if fruitless >= PATIENCE {
+                self.note("the person gives up on this swap".into());
+                break;
+            }
+            sleep(Duration::from_secs(rest)).await;
+        }
     }
 
     fn reversed(&self) -> Option<desk::Reverse> {
@@ -406,9 +474,15 @@ impl Person {
         let mut fruitless = 0;
         for _ in 0..MOST_TYPINGS {
             refund |= refund_at.is_some_and(|at| Instant::now() >= at);
-            let interrupt = refund_at.filter(|_| !refund).map(|at| Kill {
-                aim: Aim::At(at.saturating_duration_since(Instant::now()).as_secs()),
-                rest: 2,
+            let interrupt = refund_at.filter(|_| !refund).map(|at| {
+                let after = at.saturating_duration_since(Instant::now()).as_secs();
+                Kill {
+                    aim: match reversing.plan.alongside {
+                        true => Aim::Alongside(after),
+                        false => Aim::At(after),
+                    },
+                    rest: 2,
+                }
             });
             let kill = kills.first().copied().or(interrupt);
             let what = match refund {
@@ -462,17 +536,26 @@ impl Person {
             }
             sleep(Duration::from_secs(after)).await;
             let user = Self::reverse_user(&world, 0).expect("a reverse world");
-            match user.funding(&saved.swap).await {
-                Ok((terms, signature)) => match funder.fund_reverse(&terms, &signature).await {
-                    Ok(_) => {
-                        self.note("another wallet sent the funding calls".into());
-                        funded.insert(id);
+            match user.funding_calls(&saved.swap).await {
+                Ok(calls) => {
+                    let mut sent = Ok(());
+                    for (to, data) in calls {
+                        sent = funder.send_call(to, data).await.map(|_| ());
+                        if sent.is_err() {
+                            break;
+                        }
                     }
-                    Err(e) => self.note(format!(
-                        "another wallet's funding failed: {}",
-                        brief(&e.to_string())
-                    )),
-                },
+                    match sent {
+                        Ok(()) => {
+                            self.note("another wallet sent the printed calls".into());
+                            funded.insert(id);
+                        }
+                        Err(e) => self.note(format!(
+                            "another wallet's funding failed: {}",
+                            brief(&e.to_string())
+                        )),
+                    }
+                }
                 Err(e) => self.note(format!("no funding calls: {}", brief(&e.to_string()))),
             }
         }

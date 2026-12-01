@@ -39,6 +39,8 @@ CLI_SWAP = "crates/zecswap-cli/src/swap.rs"
 CLI_DEPOSIT = "crates/zecswap-cli/src/deposit.rs"
 CLI_LIB = "crates/zecswap-cli/src/lib.rs"
 CLI_REVERSE = "crates/zecswap-cli/src/reverse.rs"
+CLI_WALLET = "crates/zecswap-cli/src/wallet.rs"
+CLI_STORE = "crates/zecswap-cli/src/store.rs"
 BACKUP = pathlib.Path("target") / "sim-mutants"
 RUNNING = set()
 HALT = threading.Event()
@@ -1000,13 +1002,37 @@ MUTANTS = {
     "cli-sweep-before-the-deposit-is-mined": (COMMAND, [
         (CLI_SWAP, "        Ok(ctx.wallet.is_mined(deposit)? && funds.spendable == funds.total)", "        Ok(funds.spendable == funds.total)"),
     ]),
+    "cli-sweep-finished-early": (COMMAND, [
+        (CLI_SWAP, "Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))", "Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))"),
+        (CLI_SWAP, "            ctx.wallet.is_confirmed(txid)?,\n", "            ctx.wallet.is_mined(txid)?,\n"),
+    ]),
+    "cli-key-branch-fixed": (COMMAND, [
+        (CLI_WALLET, "    ctx.store.keep_key_branch(branch)?;\n", "    ctx.store.keep_key_branch(0)?;\n"),
+    ]),
+    "cli-init-not-retried": (COMMAND, [
+        (CLI_WALLET, "    let seed = match ctx.store.has_seed() {\n", "    let seed = match false {\n"),
+    ]),
+    "cli-unlocked": (COMMAND, [
+        (CLI_STORE, "        file.try_lock().map_err(|_| {\n", "        Ok::<(), ()>(()).map_err(|_| {\n"),
+    ]),
+    "cli-reverse-refund-finished-early": (COMMAND, [
+        (
+            CLI_REVERSE,
+            "            Stage::Refunded if chain.paid_out && user.paid_out_deep(&run.swap).await? => {\n",
+            "            Stage::Refunded if chain.paid_out => {\n",
+        ),
+    ]),
+    "cli-reverse-sweep-finished-early": (COMMAND, [
+        (CLI_REVERSE, "Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))", "Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))"),
+        (CLI_REVERSE, "        if ctx.wallet.is_confirmed(txid)? {\n", "        if ctx.wallet.is_mined(txid)? {\n"),
+    ]),
     "cli-sweep-not-awaited": (COMMAND, [
         (
             CLI_SWAP,
-            '        ctx.sync_until(|ctx| Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))\n'
+            '        ctx.sync_until(|ctx| Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))\n'
             '            .await?;\n'
             '        anyhow::ensure!(\n'
-            '            ctx.wallet.is_mined(txid)?,\n'
+            '            ctx.wallet.is_confirmed(txid)?,\n'
             '            "the sweep back {txid} expired unmined: type swap again to sweep afresh"\n'
             '        );\n',
             "",
