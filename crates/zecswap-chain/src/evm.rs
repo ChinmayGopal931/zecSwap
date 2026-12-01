@@ -1348,6 +1348,11 @@ impl Settlement {
         Ok(self.submit(call).await?.transaction_hash)
     }
 
+    pub async fn send_call(&self, to: Address, data: Vec<u8>) -> Result<B256, Error> {
+        let call = CallBuilder::new_raw(&self.provider, data.into()).to(to);
+        Ok(self.submit(call).await?.transaction_hash)
+    }
+
     pub async fn add_inventory(&self, token: Address, amount: u128) -> Result<(), Error> {
         let erc20 = IErc20::new(token, &self.provider);
         self.submit(erc20.approve(self.contract(), U256::from(amount)))

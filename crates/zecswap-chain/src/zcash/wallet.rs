@@ -630,6 +630,12 @@ impl Wallet {
             None => lightwalletd::chain_tip(client).await?,
         };
         let treestate = lightwalletd::tree_state(client, height).await?;
+        if treestate.height != u64::from(height) {
+            return Err(Error::Wallet(format!(
+                "lightwalletd answered the tree state of block {} for block {height}",
+                treestate.height
+            )));
+        }
         AccountBirthday::from_treestate(treestate, None)
             .map_err(|e| Error::Wallet(format!("account birthday: {e:?}")))
     }
