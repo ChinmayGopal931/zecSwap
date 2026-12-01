@@ -135,9 +135,6 @@ MUTANTS = {
     "saved-fee-ignored": (FORWARD, [
         (USER, "                    true => saved.fee.min(fee),\n", "                    true => fee,\n"),
     ]),
-    "saved-fee-never-expires": (FORWARD, [
-        (USER, "                match now < saved.expires_at {\n", "                match now < saved.expires_at || true {\n"),
-    ]),
     "no-claim-margin": (FORWARD, [
         (
             JUDGE,

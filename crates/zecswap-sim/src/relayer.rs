@@ -28,7 +28,7 @@ use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, wall};
 
 pub const FEE: u128 = 150_000;
 pub const FEE_TO: u128 = 120_000;
-pub const RISE: u128 = 30_000;
+pub const RISE: u128 = 40_000;
 const SPIKE: u128 = 2 * FEE;
 const HELD: u64 = 20 * 60;
 const HELD_BRIEFLY: u64 = 60;
