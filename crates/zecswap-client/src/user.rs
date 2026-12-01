@@ -463,7 +463,7 @@ impl User {
             }
         };
         let fee = match swap.relayer_fee {
-            Some(saved) if saved.relayer == terms.relayer => {
+            Some(saved) if fee > max_fee && saved.relayer == terms.relayer => {
                 let now = self.settlement.now().await?.max(wall_now());
                 match now < saved.expires_at {
                     true => saved.fee.min(fee),
