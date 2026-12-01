@@ -5,10 +5,12 @@ use alloy_primitives::{Address, B256};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use zcash_address::ZcashAddress;
+use zecswap_api::Network;
 use zecswap_chain::evm::{PrivateKeySigner, Settlement, Stage, wall_now};
 use zecswap_chain::zcash::{AccountUuid, TxId};
 use zecswap_client::reverse::{ReverseSwap, ReverseUser};
 use zecswap_client::{MakerApi, RelayerApi, ServiceError};
+use zecswap_core::SweepIntent;
 
 use crate::show;
 use crate::store::Store;
@@ -24,6 +26,7 @@ pub struct ReverseArgs {
     pub relayer: String,
     pub max_fee: u128,
     pub funder: Option<PrivateKeySigner>,
+    pub to: Option<String>,
 }
 
 pub enum Mode {
@@ -41,6 +44,8 @@ struct Run {
     refund_wanted: bool,
     receive: Option<[u8; 32]>,
     swept: u64,
+    #[serde(default)]
+    to: Option<String>,
     finished: bool,
 }
 
@@ -73,18 +78,25 @@ pub struct Done {
 #[derive(Serialize)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum Outcome {
-    Received { zatoshis: u64, tx: String },
-    Refunded { usd: u128 },
+    Received {
+        zatoshis: u64,
+        tx: String,
+        to: Option<String>,
+    },
+    Refunded {
+        usd: u128,
+    },
 }
 
 impl fmt::Display for Done {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.outcome {
-            Outcome::Received { zatoshis, tx } => write!(
+            Outcome::Received { zatoshis, tx, to } => write!(
                 f,
-                "reverse swap #{}: received {} into this wallet in {tx}",
+                "reverse swap #{}: {} went to {} in {tx}",
                 self.swap,
-                show::zec(*zatoshis)
+                show::zec(*zatoshis),
+                to.as_deref().unwrap_or("this wallet")
             ),
             Outcome::Refunded { usd } => write!(
                 f,
@@ -139,6 +151,7 @@ pub struct Standing {
     pub stage: Option<String>,
     pub finished: bool,
     pub zatoshis_in: Option<u64>,
+    pub to: Option<String>,
     pub next: String,
 }
 
@@ -149,6 +162,9 @@ impl fmt::Display for Standing {
         }
         if let Some(stage) = &self.stage {
             writeln!(f, "stage: {stage}")?;
+        }
+        if let Some(to) = &self.to {
+            writeln!(f, "the ZEC goes to: {to}")?;
         }
         if let Some(zatoshis) = self.zatoshis_in {
             writeln!(f, "ZEC in the swap's account: {}", show::zec(zatoshis))?;
@@ -188,7 +204,7 @@ pub async fn run(ctx: &mut Session, args: ReverseArgs, mode: Mode, json: bool) -
             let refund = matches!(mode, Mode::Refund);
             let funding = Funding { funder, json };
             Ok(Report::Done(
-                drive(ctx, &user, &funding, units, refund).await?,
+                drive(ctx, &user, &funding, units, refund, args.to).await?,
             ))
         }
     }
@@ -220,6 +236,7 @@ async fn standing(ctx: &mut Session, user: &ReverseUser) -> Result<Standing> {
             stage: None,
             finished: true,
             zatoshis_in: None,
+            to: None,
             next: "no reverse swap yet: `reverse` starts one".into(),
         });
     };
@@ -240,6 +257,7 @@ async fn standing(ctx: &mut Session, user: &ReverseUser) -> Result<Standing> {
             stage: None,
             finished: run.finished,
             zatoshis_in: None,
+            to: run.to.clone(),
             next,
         });
     }
@@ -280,6 +298,7 @@ async fn standing(ctx: &mut Session, user: &ReverseUser) -> Result<Standing> {
         stage: Some(format!("{:?}", chain.stage).to_lowercase()),
         finished: false,
         zatoshis_in,
+        to: run.to.clone(),
         next,
     })
 }
@@ -296,10 +315,11 @@ pub async fn drive(
     funding: &Funding,
     units: u32,
     refund: bool,
+    to: Option<String>,
 ) -> Result<Done> {
     let _lock = ctx.store.lock(WALLET_LOCK)?;
     ctx.account()?;
-    let mut run = start(&ctx.store, user, units, refund).await?;
+    let mut run = start(&ctx.store, user, units, refund, to, ctx.network).await?;
     if !run.accepted && run.refund_wanted {
         let asked = anyhow::anyhow!("asked back before it was accepted: nothing was paid");
         return Err(end(ctx, &mut run, asked));
@@ -362,10 +382,24 @@ pub async fn drive(
     }
 }
 
-async fn start(store: &Store, user: &ReverseUser, units: u32, refund: bool) -> Result<Run> {
+async fn start(
+    store: &Store,
+    user: &ReverseUser,
+    units: u32,
+    refund: bool,
+    to: Option<String>,
+    network: Network,
+) -> Result<Run> {
     if let Some(mut run) = load(store)?
         && !run.finished
     {
+        if to.is_some() && to != run.to {
+            bail!(
+                "reverse swap #{} sends its ZEC to {}: finish it before sending elsewhere",
+                number(run.swap.index),
+                run.to.as_deref().unwrap_or("this wallet")
+            );
+        }
         eprintln!("resuming reverse swap #{}", number(run.swap.index));
         if refund && !run.refund_wanted {
             run.refund_wanted = true;
@@ -376,6 +410,11 @@ async fn start(store: &Store, user: &ReverseUser, units: u32, refund: bool) -> R
     if refund {
         bail!("no reverse swap is under way");
     }
+    if let Some(to) = &to {
+        SweepIntent::recipient(to, network.zcash_type()).with_context(|| {
+            format!("{to} cannot take the ZEC: give a unified address with an Orchard receiver")
+        })?;
+    }
     let index = take_index(store)?;
     let run = Run {
         swap: user.quote(index, units).await?,
@@ -384,6 +423,7 @@ async fn start(store: &Store, user: &ReverseUser, units: u32, refund: bool) -> R
         refund_wanted: false,
         receive: None,
         swept: 0,
+        to,
         finished: false,
     };
     store.save(STATE, &run)?;
@@ -507,7 +547,10 @@ async fn receive(
     run: &mut Run,
     account: AccountUuid,
 ) -> Result<Done> {
-    eprintln!("the maker claimed; sweeping the ZEC into this wallet");
+    eprintln!(
+        "the maker claimed; sweeping the ZEC to {}",
+        run.to.as_deref().unwrap_or("this wallet")
+    );
     loop {
         ctx.sync().await?;
         let txid = match run.receive.map(TxId::from_bytes) {
@@ -519,7 +562,10 @@ async fn receive(
                 })
                 .await?;
                 let key = user.receive_key(&run.swap).await?;
-                let home: ZcashAddress = ctx.wallet.fresh_address(ctx.account()?)?.parse()?;
+                let home: ZcashAddress = match &run.to {
+                    Some(to) => to.parse().context("the saved destination")?,
+                    None => ctx.wallet.fresh_address(ctx.account()?)?.parse()?,
+                };
                 let swept = ctx.wallet.funds(account)?.total;
                 let txid = ctx.wallet.sweep(&ctx.prover, account, &key, &home)?;
                 run.receive = Some(*txid.as_ref());
@@ -542,6 +588,7 @@ async fn receive(
                 Outcome::Received {
                     zatoshis: run.swept.saturating_sub(fee),
                     tx: txid.to_string(),
+                    to: run.to.clone(),
                 },
             ));
         }

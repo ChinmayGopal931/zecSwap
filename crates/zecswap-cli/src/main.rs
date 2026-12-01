@@ -87,6 +87,11 @@ enum Command {
         /// open, kept whether or not a deposit follows. A quote asking more is refused.
         #[arg(long, default_value_t = 500_000)]
         max_open_fee: u64,
+        /// Pays the USDC to someone else: a `0x` account, sent by the `USER_PRIVATE_KEY` account,
+        /// or with `--relayer`, a `0zk` Railgun address. Fixed once the swap is quoted; a refund
+        /// still comes back to this wallet.
+        #[arg(long, conflicts_with_all = ["quote", "status"])]
+        to: Option<String>,
     },
     /// Runs the user side of a swap of USDC for ZEC against a maker, resuming an unfinished one.
     /// The ZEC comes to this wallet's account, and a refund goes to this seed's Railgun wallet
@@ -102,6 +107,11 @@ enum Command {
         /// Asks for the USDC back as soon as the swap may be refunded.
         #[arg(long, conflicts_with_all = ["quote", "status"])]
         refund: bool,
+        /// Sends the ZEC to someone else's unified address, one with an Orchard receiver, in the
+        /// sweep that takes it from the swap. Fixed once the swap starts; a refund still comes back
+        /// to this seed's Railgun wallet.
+        #[arg(long, conflicts_with_all = ["refund", "quote", "status"])]
+        to: Option<String>,
     },
     /// Shields this seed's deposit addresses' tokens into its Railgun wallet through a relayer,
     /// resuming an unfinished shield, then shows the address to deposit to next, with a payment
@@ -296,6 +306,7 @@ async fn run(cli: Cli) -> Result<()> {
             swap,
             max_fee,
             max_open_fee,
+            to,
         } => {
             let mode = swap.mode();
             let keyed = std::env::var_os("USER_PRIVATE_KEY").is_some();
@@ -312,6 +323,7 @@ async fn run(cli: Cli) -> Result<()> {
                 settings: swap.settings(),
                 payee,
                 max_open_fee,
+                to,
             };
             show::out(json, swap::run(&mut ctx, args, mode).await?)
         }
@@ -319,6 +331,7 @@ async fn run(cli: Cli) -> Result<()> {
             swap,
             max_fee,
             refund,
+            to,
         } => {
             let mode = match (refund, swap.mode()) {
                 (true, _) => reverse::Mode::Refund,
@@ -339,6 +352,7 @@ async fn run(cli: Cli) -> Result<()> {
                 relayer,
                 max_fee,
                 funder,
+                to,
             };
             show::out(json, reverse::run(&mut ctx, args, mode, json).await?)
         }

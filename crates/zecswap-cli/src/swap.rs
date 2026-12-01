@@ -2,14 +2,14 @@ use std::fmt;
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use zcash_address::ZcashAddress;
 use zcash_protocol::consensus::Parameters;
 use zecswap_chain::evm::{PrivateKeySigner, Settlement, Stage, wall_now};
 use zecswap_chain::zcash::{AccountUuid, TxId};
 use zecswap_client::{
-    FeeNotHonoured, MakerApi, Quoted, RelayerApi, Route, ServiceError, User, UserSwap,
+    FeeNotHonoured, MakerApi, PayTo, Quoted, RelayerApi, Route, ServiceError, User, UserSwap,
 };
 use zecswap_core::JointAccount;
 
@@ -35,6 +35,7 @@ pub struct SwapArgs {
     pub settings: Settings,
     pub payee: Payee,
     pub max_open_fee: u64,
+    pub to: Option<String>,
 }
 
 pub enum Payee {
@@ -170,6 +171,7 @@ pub struct Standing {
     pub stage: Option<String>,
     pub finished: bool,
     pub deposited: bool,
+    pub to: Option<String>,
     pub t0: Option<u64>,
     pub t1: Option<u64>,
     pub next: String,
@@ -182,6 +184,9 @@ impl fmt::Display for Standing {
         }
         if let Some(stage) = &self.stage {
             writeln!(f, "stage: {stage}")?;
+        }
+        if let Some(to) = &self.to {
+            writeln!(f, "pays: {to}")?;
         }
         let now = wall_now();
         if let (Some(t0), Some(t1)) = (self.t0, self.t1) {
@@ -203,6 +208,8 @@ struct Run {
     deposit: Option<[u8; 32]>,
     #[serde(default)]
     sweep: Option<[u8; 32]>,
+    #[serde(default)]
+    to: Option<String>,
     finished: bool,
 }
 
@@ -304,10 +311,51 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
     .with_max_open_fee(args.max_open_fee)
     .with_key_branch(ctx.store.key_branch()?);
     match mode {
-        Mode::Run => Ok(Report::Done(drive(ctx, &user, units).await?)),
+        Mode::Run => {
+            let user = paying(&ctx.store, user, args.to).await?;
+            Ok(Report::Done(drive(ctx, &user, units).await?))
+        }
         Mode::Quote => Ok(Report::Quote(quote(&ctx.store, &user, units).await?)),
-        Mode::Status => Ok(Report::Status(standing(&ctx.store, &user).await?)),
+        Mode::Status => {
+            let user = paying(&ctx.store, user, None).await?;
+            Ok(Report::Status(standing(&ctx.store, &user).await?))
+        }
     }
+}
+
+pub async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User> {
+    let saved = load(store)?.filter(|run| !run.finished);
+    let (given, saved_to) = (given, saved.as_ref().and_then(|run| run.to.clone()));
+    if given.is_none() && saved_to.is_none() {
+        return Ok(user);
+    }
+    let chain_id = user.settlement().chain_id().await?;
+    let read = |to: &str| PayTo::parse(to, chain_id);
+    let given = given.as_deref().map(read).transpose()?;
+    let to = match saved {
+        Some(run) => {
+            let saved_to = saved_to.as_deref().map(read).transpose()?;
+            if given.is_some() && given != saved_to {
+                let pays = saved_to.map_or("this wallet".to_owned(), |to| to.to_string());
+                bail!(
+                    "swap #{} pays {pays}: finish it before paying elsewhere",
+                    number(run.index())
+                );
+            }
+            saved_to
+        }
+        None => given,
+    };
+    match to {
+        Some(to) => user.paying(to),
+        None => Ok(user),
+    }
+}
+
+fn load(store: &Store) -> Result<Option<Run>> {
+    store
+        .load::<Run>(STATE)
+        .with_context(|| format!("{STATE} is another version's: rename it if its swap is finished"))
 }
 
 async fn quote(store: &Store, user: &User, units: u32) -> Result<QuoteShown> {
@@ -325,16 +373,14 @@ async fn quote(store: &Store, user: &User, units: u32) -> Result<QuoteShown> {
 }
 
 async fn standing(store: &Store, user: &User) -> Result<Standing> {
-    let Some(run) = store.load::<Run>(STATE).with_context(|| {
-        format!("{STATE} is another version's: rename it if its swap is finished")
-    })?
-    else {
+    let Some(run) = load(store)? else {
         return Ok(Standing {
             swap: None,
             swap_id: None,
             stage: None,
             finished: true,
             deposited: false,
+            to: None,
             t0: None,
             t1: None,
             next: "no swap yet: `swap` starts one".into(),
@@ -357,6 +403,7 @@ async fn standing(store: &Store, user: &User) -> Result<Standing> {
                 stage: Some("quoted".into()),
                 finished: run.finished,
                 deposited: false,
+                to: run.to.clone(),
                 t0: None,
                 t1: None,
                 next: next.into(),
@@ -399,6 +446,7 @@ async fn standing(store: &Store, user: &User) -> Result<Standing> {
         stage: Some(format!("{:?}", chain.stage).to_lowercase()),
         finished: run.finished,
         deposited,
+        to: run.to.clone(),
         t0: Some(chain.t0),
         t1: Some(chain.t1),
         next,
@@ -408,7 +456,15 @@ async fn standing(store: &Store, user: &User) -> Result<Standing> {
 pub async fn drive(ctx: &mut Session, user: &User, units: u32) -> Result<Done> {
     let _lock = ctx.store.lock(WALLET_LOCK)?;
     ctx.account()?;
-    let mut run = start(&ctx.store, user, units).await?;
+    let to = user.pays_to().map(|to| to.to_string());
+    let mut run = start(&ctx.store, user, units, to.clone()).await?;
+    anyhow::ensure!(
+        run.to == to,
+        "swap #{} is saved paying {}, and this run was set to pay {}",
+        number(run.index()),
+        run.to.as_deref().unwrap_or("this wallet"),
+        to.as_deref().unwrap_or("this wallet")
+    );
     let resumed = matches!(run.progress, Progress::Accepted(_));
     let swap = open(ctx, user, &mut run).await?;
     if resumed && run.deposit.is_none() && user.state(&swap).await?.stage == Stage::Refunded {
@@ -442,11 +498,8 @@ pub async fn drive(ctx: &mut Session, user: &User, units: u32) -> Result<Done> {
     }
 }
 
-async fn start(store: &Store, maker: &impl Opener, units: u32) -> Result<Run> {
-    let saved = store.load::<Run>(STATE).with_context(|| {
-        format!("{STATE} is another version's: rename it if its swap is finished")
-    })?;
-    if let Some(run) = saved
+async fn start(store: &Store, maker: &impl Opener, units: u32, to: Option<String>) -> Result<Run> {
+    if let Some(run) = load(store)?
         && !run.finished
     {
         eprintln!("resuming swap #{}", number(run.index()));
@@ -461,6 +514,7 @@ async fn start(store: &Store, maker: &impl Opener, units: u32) -> Result<Run> {
         joint_account: None,
         deposit: None,
         sweep: None,
+        to,
         finished: false,
     };
     store.save(STATE, &run)?;
@@ -596,9 +650,10 @@ async fn deposit(
 
 async fn claim(ctx: &mut Session, user: &User, run: &mut Run, swap: &UserSwap) -> Result<Done> {
     let paid = user.claim(swap).await?;
-    let to = match user.settlement().account() {
-        Some(account) => account.to_string(),
-        None => user.railgun().address(),
+    let to = match (user.pays_to(), user.settlement().account()) {
+        (Some(to), _) => to.to_string(),
+        (None, Some(account)) => account.to_string(),
+        (None, None) => user.railgun().address(),
     };
     finish(ctx, run)?;
     Ok(done(
