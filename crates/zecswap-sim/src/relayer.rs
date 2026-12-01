@@ -27,6 +27,7 @@ use crate::node::Node;
 use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, wall};
 
 pub const FEE: u128 = 150_000;
+pub const FEE_TO: u128 = 120_000;
 const READY_MARGIN: u64 = 30;
 const BUSY_WITH_REFUNDS: u64 = 10 * 60;
 const HOLD_DEPTH: u64 = 3;
@@ -107,7 +108,7 @@ impl Relayer {
             railgun_sends: None,
             deposits: None,
             payout_to: (self.service != Service::PaysNoAccount).then_some(PayoutToTerms {
-                fee: FEE,
+                fee: FEE_TO,
                 fee_expires_at: None,
             }),
         })
@@ -138,7 +139,11 @@ impl Relayer {
         terms: &Terms,
         refund: bool,
     ) -> Result<Option<B256>, Answer> {
-        if payout.fee() != FEE {
+        let fee = match payout {
+            Paying::Note(_) => FEE,
+            Paying::To(_) => FEE_TO,
+        };
+        if payout.fee() != fee {
             return Err(Answer::refuse(400, ErrorCode::Rejected, "another fee"));
         }
         if let (Paying::To(_), Service::PaysNoAccount) = (payout, self.service) {

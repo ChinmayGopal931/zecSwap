@@ -11,7 +11,7 @@
 44 catches a claim sent in the maker's hour after t1
 45 catches a deposit to terms the maker changed
 49 catches an open fee paid over the cap
-50 catches a claim on a ready a reorg can still drop
+50 catches a claim on a ready a reorg can still drop, and a payout to an account signed for the fee into Railgun
 56 catches a claim sent with no margin before t1
 88 catches a deposit to terms the maker changed
 92 catches a claim sent with no margin before t1

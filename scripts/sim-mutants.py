@@ -109,7 +109,14 @@ MUTANTS = {
         ),
     ]),
     "relayer-account-unchecked": (FORWARD, [
-        (USER, "                    relayer.terms().await?.payout_to.is_some(),\n", "                    true,\n"),
+        (
+            USER,
+            '                    fee.context("the relayer pays out to no address: it could never claim")?;\n',
+            "                    fee.unwrap_or(0);\n",
+        ),
+    ]),
+    "account-payout-railgun-fee": (FORWARD, [
+        (USER, "            (Some(_), Some(offered)) => offered.fee,\n", "            (Some(_), Some(_)) => terms.fee,\n"),
     ]),
     "no-claim-margin": (FORWARD, [
         (

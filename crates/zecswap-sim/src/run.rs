@@ -17,7 +17,7 @@ use crate::maker::{Fee, Maker, MakerDoor, Mood, T0_TO_T1, TO_T0};
 use crate::net::{Line, Net};
 use crate::node::{Node, PROTECT, SLOT, Weather};
 use crate::panics::{self, Named};
-use crate::relayer::{FEE, Relayer, RelayerDoor, Service};
+use crate::relayer::{FEE, FEE_TO, Relayer, RelayerDoor, Service};
 use crate::seed::Seed;
 use crate::wallet::{End, Saved, Wallet, Way};
 use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, Shares, Skewed, UNIT, key};
@@ -733,7 +733,7 @@ impl World {
         }
         if !self.plan.relayer || self.plan.to_account {
             let (recipient, fee) = match self.plan.to_account {
-                true => (key(self.seed, "payee").address(), FEE),
+                true => (key(self.seed, "payee").address(), FEE_TO),
                 false => (key(self.seed, "user").address(), 0),
             };
             let held = self.chain.token_balance(recipient);
