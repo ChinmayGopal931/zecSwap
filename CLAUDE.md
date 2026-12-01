@@ -22,11 +22,11 @@ Design docs: `docs/reverse-flow.md`, `docs/open-fee.md`, `docs/deposits.md`, `do
 |---|---|
 | `crates/zecswap-core` | Pure crypto: shares, proofs of knowledge, the joint account (UFVK/UA), seed-derived keys (per-swap auth key, deposit addresses in `deposit.rs`), EIP-712 and EIP-3009 signing (`auth.rs`, which keeps the lock contract's digests for swaps still open there), PCZT signing with the combined key |
 | `crates/zecswap-railgun` | Railgun keys and `0zk` addresses from the seed, any `0zk` address read back for its chain (`Receiver::from_address`), the shield notes payouts go to, for this wallet or any receiver, fee notes as their receiver reads them; `engine/` checks them against Railgun's engine and wallet SDK (Node: `check.cjs`, `balance.cjs`, `send.cjs`) |
-| `crates/zecswap-chain` | Zcash light wallet over lightwalletd (sync, joint accounts, pay, sweep) and the Ethereum client (`evm`: settlement and sends, `judge.rs` for claims, reverse refunds and readies, `deposits.rs`, `railgun.rs`, `funding`, `payouts.rs`: whether the contract and the token pay an account, for a relayer to read before a claim), with the alerts both raise (`alert.rs`) |
+| `crates/zecswap-chain` | Zcash light wallet over lightwalletd (sync, joint accounts, pay, sweep) and the Ethereum client (`evm`: settlement and sends, `judge.rs` for claims, reverse refunds and readies, `deposits.rs`, `railgun.rs`, `funding`, `payouts.rs`: whether the contract pays an account and USDC moves for every party to a payout, for a relayer to read before a claim, `events.rs`: a deployment's swap events, a payout to an account, `PaidTo`, with its recipient, sender and fee), with the alerts both raise (`alert.rs`) |
 | `crates/zecswap-api` | The maker's and relayer's wire types (serde), shared with wallets; the Kotlin port's spec |
 | `crates/zecswap-client` | The user side, step by step (quote, pay the open fee where one is asked, accept, verify on-chain, deposit, claim or refund), forward and reverse (`reverse.rs`), and a wallet's deposits (`Depositor`): the reference the apps mirror |
 | `crates/zecswap-jni` | The Android wallet's bindings, `libzecswap.so` (`scripts/build-android.sh`) |
-| `crates/zecswap-cli` | Testnet wallet and user CLI (`init`, `init --restore`, `backup`, `status`, `send`, `send-many`, `receive`, `swap`, `swap --relayer`, `swap --quote`/`--status`, `swap --to`, `reverse`, `reverse --refund`, `reverse --to`, `deposit`, `deposit --wait`, and `--json` on each): a library of its session, store and commands (`lib.rs`, `wallet.rs`, `swap.rs`, `reverse.rs`, `deposit.rs`, `store.rs`, `show.rs`) that the binary and the simulation both run. Its seed file holds 24 recovery words, derived as Veylor derives them (`zecswap_core::Phrase`: BIP-39 for Zcash, swaps and deposits, BIP-85 for the Railgun wallet), or an older wallet's 32 hex bytes; its swap indices, forward and reverse, count from `FIRST_INDEX` (2^30), past any Veylor uses on the same words, and on a key branch of the directory's own, drawn at `init` and kept in `swap-keys.json` (`backup` prints it), so that two directories on the same words, one restored from the other's, never share a swap key. Commands that change a directory hold its lock (`wallet.lock`, `deposit.lock`). A `--to` pays someone else and is saved with the swap: a swap's USDC to an `0x` account, sent by `USER_PRIVATE_KEY`'s or, with `--relayer`, by the relayer for its fee (`payoutTo` in its terms), or to a `0zk` address, whose note the quote commits (`zecswap_client::PayTo`); a reverse swap's ZEC to a unified address with an Orchard receiver. A refund still comes back to the wallet |
+| `crates/zecswap-cli` | Testnet wallet and user CLI (`init`, `init --restore`, `backup`, `status`, `send`, `send-many`, `receive`, `swap`, `swap --relayer`, `swap --quote`/`--status`, `swap --to`, `reverse`, `reverse --refund`, `reverse --to`, `deposit`, `deposit --wait`, and `--json` on each): a library of its session, store and commands (`lib.rs`, `wallet.rs`, `swap.rs`, `reverse.rs`, `deposit.rs`, `store.rs`, `show.rs`) that the binary and the simulation both run. Its seed file holds 24 recovery words, derived as Veylor derives them (`zecswap_core::Phrase`: BIP-39 for Zcash, swaps and deposits, BIP-85 for the Railgun wallet), or an older wallet's 32 hex bytes; its swap indices, forward and reverse, count from `FIRST_INDEX` (2^30), past any Veylor uses on the same words, and on a key branch of the directory's own, drawn at `init` and kept in `swap-keys.json` (`backup` prints it), so that two directories on the same words, one restored from the other's, never share a swap key. Commands that change a directory hold its lock (`wallet.lock`, `deposit.lock`). A `--to` pays someone else and is saved with the swap: a swap's USDC to an `0x` account, sent by `USER_PRIVATE_KEY`'s or, with `--relayer`, by the relayer for its fee (`payoutTo` in its terms), or to a `0zk` address, whose note the quote commits (`zecswap_client::PayTo`); a reverse swap's ZEC to a unified address with an Orchard receiver. A refund still comes back to the wallet. A swap is saved with whom it was begun for too, the relayer or the `USER_PRIVATE_KEY` account, and `swap` refuses to take it up for another, saying how to run it |
 | `crates/zecswap-sim` | The deterministic simulation (Testing, below): a simulated Ethereum node on an in-process EVM (`node.rs`, `rpc.rs`), HTTP link (`net.rs`), maker, relayer and Zcash ledger models, the wallet that drives the real `User` (`wallet.rs`), and the run with its plan and checks (`run.rs`); `reverse.rs` and `reverse/wallet.rs` the same for reverse swaps and `ReverseUser`; `deposits.rs` and `deposits/` (its wallet, its relayer and a paid-out swap) for a wallet's deposits, `Depositor` and rescues; `lightwallet.rs` and `lightwallet/` (a Zcash chain of real notes, its lightwalletd, the wallet that drives the real `zcash::Wallet`, and sweeps for the signer) for the Zcash wallet, the lightwalletd client and PCZT signing; `guards.rs` and `guards/` (Railgun's notes and transactions as a wallet proves them, the wallets' requests, honest and hostile, and the relayer that serves them) for the relayer's request checks; `cli.rs` and `cli/` (the person who types the commands and kills them, the record of every durable step, the maker's view of the Zcash chain) for the command-line wallet; `alerts.rs` for the senders' alerts and the operator who acts on them; `hunt.rs` for seeds run on every core and hunts over ranges of them, `reach.rs` for the situations a seed reached, and `shrink.rs` for a failing seed's plan made simpler a step at a time; `regressions.txt`, `reverse-regressions.txt`, `deposit-regressions.txt`, `zcash-regressions.txt`, `guard-regressions.txt` and `cli-regressions.txt` hold seeds that once failed |
 | `crates/zecswap-sim-evm` | The simulated node's EVM: one call or transaction run by revm on a block's state, in a crate of its own so that it builds optimised (Testing, Its seams) |
 | `contracts` | Foundry: `src/ZecSwap.sol` (the windows contract), `test/deployed/ZecSwapLocks.sol` (the lock contract as deployed, kept as a record), `src/ShieldVault.sol` (per-swap payout vaults), `src/Deposits.sol`, `src/Pallas.sol`, `src/Token.sol`; tests: stateful invariants (`test/*.invariants.t.sol`), known answers (`test/Vectors.t.sol`, on Rust-made vectors in `test/vectors`), `test/fork` and `test/ffi`; `test/utils/TestToken.sol` is testnet's tUSD; `test/sim` holds the simulation's stand-ins for Railgun and Relay Adapt |
@@ -42,7 +42,7 @@ ZECSWAP_SIM_SEEDS=0..20000 ZECSWAP_SIM_RUNS=forward,reverse,deposits,guards,zcas
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_RUNS=forward cargo test -p zecswap-sim shrink -- --exact --ignored --nocapture   # a failing seed's plan made as simple as still fails the same way (Testing, Shrinking), kept beside the hunts with the command that replays it; ZECSWAP_SIM_SHRINK=1 has a hunt do so for the first seed of each new way of failing
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_TRACE=1 cargo test -p zecswap-sim story -- --exact --ignored --nocapture   # one seed's plan, verdict and every event (reverse_story for its reverse swap, deposit_story for its deposits, zcash_story for its Zcash wallet, guard_story for its relayer, cli_story for its command-line wallet)
 ZECSWAP_SIM_SEEDS=0..300 cargo test -p zecswap-sim survey -- --exact --ignored --nocapture   # one line a seed: what was planned, how it ended (reverse_survey, deposit_survey, zcash_survey, guard_survey and cli_survey likewise); ZECSWAP_SIM_DIGEST=1 adds a digest of each seed's plan, verdict and whole trace
-scripts/sim-mutants.py 0..150                           # breaks 193 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
+scripts/sim-mutants.py 0..150                           # breaks 201 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
 ZECSWAP_SIM_WORKERS=2 scripts/sim-mutants.py 0..150      # the same lines in the same order, two mutants at once, each in its own copy of the checkout and its target under target/sim-mutants (copy-on-write clones on APFS, which cargo takes as fresh; reflinks or whole copies elsewhere), removed at the end; the workers share CARGO_BUILD_JOBS and ZECSWAP_SIM_THREADS, so each costs a build's and a survey's memory, and on disk only what its builds change (a clone of a 3 GB target costs next to nothing until then); with incremental builds it no longer pays on ten cores, where eight relayer mutants took 231 s on two copies and 267 s on three against 140 s in place
 cargo clippy --workspace --all-targets; cargo fmt --all
 (cd contracts && forge test)                            # FOUNDRY_DISABLE_NIGHTLY_WARNING=1 hides the nightly banner
@@ -74,9 +74,12 @@ No hand-written example tests (Conventions). These stand in for them:
   private reveals, the open fee and its cap, what the maker does (honest, never readies, vanishes,
   cancels early, keeps the fee, opens less, opens to another note, lies about its deadlines, opens
   far ahead), a relayer that skips payouts or pays out to no account (whose swaps the wallet
-  never starts), and the faults: reorgs aimed at blocks that just mined,
+  never starts), one whose fee rises for good within the wallet's cap or spikes over it for
+  minutes, each fee taken for as long as its terms said (`Pricing`), and the faults: reorgs aimed
+  at blocks that just mined,
   missed slots, delayed and lost transactions, fee swings, node reads that fail, stall or lag a
   block, HTTP answers that are busy, hang or get lost either way, a wallet killed and restarted,
+  one killed seconds after its payout lands and back seconds later,
   one that comes back minutes either side of `t0` or `t1`, one that stalls until seconds either
   side of the last moment it may deposit or claim, a skewed device clock. A fifth of seeds run in
   calm weather, where the swap must end as its maker's behaviour dictates; a tenth press the claim
@@ -261,7 +264,10 @@ No hand-written example tests (Conventions). These stand in for them:
   else a digit that breaks the checksum, the ZecSwap contract, Railgun's proxy, the vaults'
   template, the token, the zero address, or a `0zk` with a broken checksum; and of two swaps, one
   seed in eight names it at the first typing of the first only, so that the second may not
-  inherit it. The seed picks the maker as the forward
+  inherit it. One seed in six types a swap under way once with `--relayer` left off, or added
+  where it began without, and one in six on the account route under another account's key: the
+  command must refuse before it does anything, and the person types it as before. The seed picks
+  the maker as the forward
   run does, the route, the open fee (none, within the cap, over it, outside Orchard), the funds (one
   note, only several, short of the fee and deposit together, still unconfirmed when typed), one swap
   or two, a stale `swap.json`, the forward faults, the Zcash run's reorgs, losses, delays, quick
@@ -307,10 +313,14 @@ No hand-written example tests (Conventions). These stand in for them:
   sides never may reveal at once, and the user's share is never public while the maker may still
   refund. At the end: no open fee over the cap, outside Orchard or built twice; no deposit to terms
   the user didn't agree, with under `MIN_TIME_TO_T0` left or on an opening under `READY_DEPTH`
-  blocks deep; no swap called paid on a payout under `READY_DEPTH` blocks deep; a claimed swap
+  blocks deep; no swap called paid on a payout under `READY_DEPTH` blocks deep, one found paid
+  already included; a claimed swap
   carries the user's share and paid the user's note or account in full, or the account it named
-  less the relayer's fee; no deposit for a relayer that pays out to no account; a refunded one was swept
-  back; a deposit is never left stuck once the weather has cleared. Reverse, every block: the same
+  less the relayer's fee, as first asked or as risen; no relayer's fee refused while the one
+  saved with the swap, within the cap, was still held; no deposit for a relayer that pays out to
+  no account; a refunded one was swept
+  back; a deposit is never left stuck once the weather has cleared and its swap's late window
+  has had time to pass. Reverse, every block: the same
   windows and exclusion, no
   transaction carrying either share just reverted, and the relayer never holds the user's share
   while the maker may claim. At the end: no funding asked for a lying quote, to another deployment,
@@ -372,7 +382,8 @@ No hand-written example tests (Conventions). These stand in for them:
   it fails in simulation. Along the way, what `transaction_status`,
   `nonce_taken`, `nonces` and `rebroadcast` read agrees with the node at that moment.
   The command-line wallet, at the end, from the two chains and the directory: `init` made the
-  wallet's account; no command worked in the directory while another did; no two swaps share a swap key, an index on one key branch, a restore's included,
+  wallet's account; no command worked in the directory while another did; none typed for another
+  payer than its swap's did anything but refuse; no two swaps share a swap key, an index on one key branch, a restore's included,
   nor does one use an index at or past the next on its branch; no open fee paid twice,
   over the cap, outside Orchard, by a wallet that could not then afford the deposit, or left
   unmined though its quote lived four minutes of clear weather after it was sent; no swap deposited
@@ -462,10 +473,11 @@ No hand-written example tests (Conventions). These stand in for them:
 - **Its teeth.** `scripts/sim-mutants.py` removes a rule from the client, the relayer's checks
   or the command-line wallet and fails if no seed notices: forward, the ready depth, the opening's
   depth before a deposit, the payout's before a swap is called paid, into Railgun and to an
-  account, the claim margin, the deposit deadline,
+  account, sent now or found paid already, the claim margin, the deposit deadline,
   the terms check, the fee cap, the claim window's start, the maker's hour after `t1`, a relayer's
-  offer of payouts to an account before a swap that needs one, and signing its fee for one, not
-  the fee into Railgun; reverse, no
+  offer of payouts to an account before a swap that needs one, signing its fee for one, not
+  the fee into Railgun, and signing the fee saved with the swap under a dearer one, only until
+  it expires; reverse, no
   ready after a refund,
   the whole deposit before a ready, a ready's life before `t0`, saving a ready's deadline and a
   refund before sending them, no refund while a signed ready may land or before `t1` when ready, the
@@ -501,7 +513,8 @@ No hand-written example tests (Conventions). These stand in for them:
   again, forgetting a finished swap's joint account, saving a sweep back before its broadcast, the
   deposit mined before a sweep back and the sweep mined before `finish`, resuming only an
   unfinished run, refusing another version's file, saving the recipient with the quote, refusing
-  another `--to` while a swap is under way, a new swap taking up a finished one's recipient, an
+  another `--to` while a swap is under way, a new swap taking up a finished one's recipient,
+  saving whom a swap was begun for and refusing to take it up for another, an
   account the contract never pays, a checksum that
   fails and a recipient of the other route, paying the account and the Railgun note it names, of
   `deposit`, saving a request and removing it once landed, and of `reverse`, no ready once a
@@ -559,10 +572,14 @@ No hand-written example tests (Conventions). These stand in for them:
   against none of them here, and whose proofs are a stand-in circuit's signatures, which check no
   merkle path and no note's ownership beyond what the stand-in circuit holds); reverse status,
   swap relayers that serve
-  another deployment, ask over the fee cap (into Railgun or to an account), stop paying out to
-  accounts while a swap that needs them runs, or are the maker, the
+  another deployment, at the quote or at the claim, ask over the fee cap for good (into Railgun
+  or to an account), stop paying out to
+  accounts while a swap that needs them runs, or are the maker, a relayer that cannot be read as
+  a swap is accepted (no fee is saved then), `payouts.rs`'s two reads and `swap_events`, which
+  only the services call, the
   JNI bindings, and of the CLI `swap --to 0x… --relayer` (the forward run pays an account through
   the relayer; the command-line run types `--to` with `--relayer` only for a `0zk` address),
+  `swap --status` for another payer than its swap's,
   words typed on a terminal, `status`, `send`, `send-many`, a mainnet directory, a funding and its
   deadline read at one block (a race no seed meets), and a crash inside
   a save itself (a kill lands between steps, never inside a write). Seven of the CLI's rules have no
@@ -636,7 +653,8 @@ No hand-written example tests (Conventions). These stand in for them:
   and a wallet pays its ZEC in only once the swap's opening has `READY_DEPTH` above it
   (`User::verify`), so no reorg the design allows can take the swap from under the deposit, and
   calls a swap paid only once its payout, into Railgun or to its account, has as many above it
-  (`User::claim`).
+  (`User::claim`), whether it sent that payout or found the swap paid already, which it settles
+  before it asks the relayer anything.
   The audit's 97 cases replay against them (`crates/zecswap-chain/tests/windows-spec-vectors.json`,
   `windows_spec.rs`).
 - **Contract identity.** Every client reads `MIN_WINDOW()` and `LATE_WINDOW()` and refuses the lock
@@ -663,6 +681,9 @@ No hand-written example tests (Conventions). These stand in for them:
   signature goes out only with its caller's margin left before its deadline and `t0`, judged
   again in its account's turn (`ready_with_sig`). The notes a Railgun send spends are asked about
   in one call (`spends_spent_notes`), and `balance_of_at` reads an inventory at a named block.
+  `fiat_token_pays` says whether USDC would move for every party named: it is not paused and
+  blacklists none of them, as its `transfer` refuses a blacklisted sender or fee taker as it does
+  a recipient.
 - **Alerts.** What no code heals is raised as an `Alert` (`zecswap_chain::alert`): an error in the
   log, and a call to the sink a service gave (`Settlement::alerts_to`, `Wallet::alerts_to`), each
   time it is met; `Alert::key` names the fault, so a service can tell a person once. A sink must
@@ -683,6 +704,13 @@ No hand-written example tests (Conventions). These stand in for them:
   shows the step (`User::relayed`). A wallet may hand a forward claim over early
   (`POST /v1/claim/hold`) once its deposit is out, for the relayer to send the moment the window
   opens: the relayer then holds the share long before the claim, a trust the design accepts.
+  The forward client hands its share to no relayer that is the swap's maker, which would then
+  hold both, nor to one that serves another deployment: it refuses both at every claim, and at
+  the quote where the relayer is to pay an account. As a swap is accepted it saves the relayer's
+  fee for that kind of payout with its `feeExpiresAt` (`UserSwap::relayer_fee`; none where the
+  terms name no expiry or the relayer cannot be read), and until that passes, by the later of
+  the block's time and the wall clock, a claim signs the lower of it and the fee of the moment:
+  a fee that rose since is not the one the relayer holds the wallet to.
 - **Open fee.** Where the maker asks one, a forward quote names a fee in ZEC and an address of
   its own (`docs/open-fee.md`): the wallet pays it before accepting, and the maker opens the swap
   only once it is mined. The client refuses a fee over its caller's cap (none, unless
@@ -754,7 +782,9 @@ No hand-written example tests (Conventions). These stand in for them:
   under the wallet's birthday, at either read of it, leaves nothing to sync (the backend's
   `update_chain_tip` panics).
 - The CLI resumes the `swap.json` in its data dir, and one in another version's format stops it
-  (`swap.json is another version's`): rename a finished one `swap.json.finished-<date>`.
+  (`swap.json is another version's`): rename a finished one `swap.json.finished-<date>`. A swap
+  begun with `--relayer` resumes only with it, and one begun without only under the same
+  `USER_PRIVATE_KEY`; a `swap.json` from before the payer was saved resumes as typed.
 - Rust is pinned to 1.92, the Android SDK's Rust backend's. Hence alloy 1.8, as alloy 2 needs
   Rust 1.94.1; alloy-core (`alloy-primitives`, `alloy-sol-type-parser`) runs at 1.7. `cargo update`
   stays within the pin (resolver 3).
