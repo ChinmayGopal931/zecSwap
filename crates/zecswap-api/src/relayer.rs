@@ -39,6 +39,15 @@ pub struct PayoutToTerms {
     pub fee_expires_at: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotedFee {
+    pub relayer: Address,
+    #[serde(with = "decimal")]
+    pub fee: u128,
+    pub expires_at: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DepositTerms {
@@ -226,6 +235,21 @@ impl Terms {
             self.late_window,
             windows,
         )
+    }
+
+    pub fn quoted_fee(&self, to_account: bool) -> Option<QuotedFee> {
+        let (fee, expires_at) = match to_account {
+            true => {
+                let offered = self.payout_to.as_ref()?;
+                (offered.fee, offered.fee_expires_at)
+            }
+            false => (self.fee, self.fee_expires_at),
+        };
+        Some(QuotedFee {
+            relayer: self.relayer,
+            fee,
+            expires_at: expires_at?,
+        })
     }
 }
 

@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
-use zecswap_api::relayer::{self, Claim, ClaimTo, PayoutTo, Sent};
+use zecswap_api::relayer::{self, Claim, ClaimTo, PayoutTo, QuotedFee, Sent};
 use zecswap_api::{Acceptance, Network, OpenFee, Quote};
 use zecswap_chain::evm::judge::{self, Go, READY_DEPTH, Refusal};
 use zecswap_chain::evm::{
@@ -60,6 +60,8 @@ pub struct UserSwap {
     pub t1: u64,
     #[serde(default)]
     pub ticket: Option<String>,
+    #[serde(default)]
+    pub relayer_fee: Option<QuotedFee>,
 }
 
 pub enum Route {
@@ -203,6 +205,10 @@ impl User {
         self.pay_to
     }
 
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
     pub fn with_min_time_to_t0(mut self, seconds: u64) -> Self {
         self.min_time_to_t0 = seconds;
         self
@@ -240,7 +246,11 @@ impl User {
                 "the contract never pays {to}: it is the zero address, or ZecSwap's, the token's, Railgun's or the payout vaults' own contract"
             );
             if let Route::Relayer { relayer, max_fee } = &self.route {
-                let fee = relayer.terms().await?.payout_to.map(|offered| offered.fee);
+                let terms = relayer.terms().await?;
+                let contract = self.settlement.contract();
+                self.served_by(&terms, (chain_id, contract), quote.maker)
+                    .await?;
+                let fee = terms.payout_to.map(|offered| offered.fee);
                 let fee =
                     fee.context("the relayer pays out to no address: it could never claim")?;
                 ensure!(
@@ -291,6 +301,14 @@ impl User {
             accepted.swap_id == swap_id,
             "the maker reported another swap"
         );
+        let relayer_fee = match &self.route {
+            Route::Account => None,
+            Route::Relayer { relayer, .. } => {
+                let to_account = matches!(self.pay_to, Some(PayTo::Account(_)));
+                let terms = relayer.terms().await.ok();
+                terms.and_then(|terms| terms.quoted_fee(to_account))
+            }
+        };
         Ok(UserSwap {
             index: *index,
             quote: quote.clone(),
@@ -298,6 +316,7 @@ impl User {
             t0: accepted.t0,
             t1: accepted.t1,
             ticket: Some(accepted.ticket),
+            relayer_fee,
         })
     }
 
@@ -389,10 +408,7 @@ impl User {
         match chain.stage {
             Stage::Refunded => bail!("the maker refunded the swap"),
             Stage::Claimed if chain.paid_out => {
-                return Ok(Paid {
-                    amount: 0,
-                    tx: None,
-                });
+                return self.paid_before(swap, "account payout").await;
             }
             Stage::Claimed => {}
             Stage::Open | Stage::Ready => {
@@ -422,24 +438,14 @@ impl User {
         max_fee: u128,
     ) -> Result<Paid> {
         let chain = self.state(swap).await?;
-        let terms = relayer.terms().await?;
-        let windows = self.settlement.windows().await?;
-        ensure!(
-            terms.chain_id == swap.quote.chain_id
-                && terms.contract == swap.quote.contract
-                && terms.fits_windows((windows.min, windows.late)),
-            "the relayer serves another deployment"
-        );
         match chain.stage {
             Stage::Refunded => bail!("the maker refunded the swap"),
-            Stage::Claimed if chain.paid_out => {
-                return Ok(Paid {
-                    amount: 0,
-                    tx: None,
-                });
-            }
+            Stage::Claimed if chain.paid_out => return self.paid_before(swap, "payout").await,
             Stage::Open | Stage::Ready | Stage::Claimed => {}
         }
+        let terms = relayer.terms().await?;
+        let deployment = (swap.quote.chain_id, swap.quote.contract);
+        self.served_by(&terms, deployment, swap.quote.maker).await?;
         let to = match self.pay_to {
             Some(PayTo::Account(to)) => Some(to),
             Some(PayTo::Railgun(_)) | None => None,
@@ -455,6 +461,16 @@ impl User {
             (Some(_), None) => {
                 bail!("the relayer pays out to no address now; the share stays secret")
             }
+        };
+        let fee = match swap.relayer_fee {
+            Some(saved) if saved.relayer == terms.relayer => {
+                let now = self.settlement.now().await?.max(wall_now());
+                match now < saved.expires_at {
+                    true => saved.fee.min(fee),
+                    false => fee,
+                }
+            }
+            _ => fee,
         };
         ensure!(
             fee <= max_fee && fee < chain.amount,
@@ -495,6 +511,34 @@ impl User {
         Ok(Paid {
             amount: chain.amount - fee,
             tx: paid,
+        })
+    }
+
+    async fn served_by(
+        &self,
+        terms: &relayer::Terms,
+        (chain_id, contract): (u64, Address),
+        maker: Address,
+    ) -> Result<()> {
+        let windows = self.settlement.windows().await?;
+        ensure!(
+            terms.chain_id == chain_id
+                && terms.contract == contract
+                && terms.fits_windows((windows.min, windows.late)),
+            "the relayer serves another deployment"
+        );
+        ensure!(
+            terms.relayer != maker,
+            "the relayer is the swap's maker, which must never hold both shares"
+        );
+        Ok(())
+    }
+
+    async fn paid_before(&self, swap: &UserSwap, what: &str) -> Result<Paid> {
+        self.deep(swap, what, |chain| chain.paid_out).await?;
+        Ok(Paid {
+            amount: 0,
+            tx: None,
         })
     }
 
