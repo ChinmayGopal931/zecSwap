@@ -239,10 +239,13 @@ impl User {
                 .contains(&to),
                 "the contract never pays {to}: it is the zero address, or ZecSwap's, the token's, Railgun's or the payout vaults' own contract"
             );
-            if let Route::Relayer { relayer, .. } = &self.route {
+            if let Route::Relayer { relayer, max_fee } = &self.route {
+                let fee = relayer.terms().await?.payout_to.map(|offered| offered.fee);
+                let fee =
+                    fee.context("the relayer pays out to no address: it could never claim")?;
                 ensure!(
-                    relayer.terms().await?.payout_to.is_some(),
-                    "the relayer pays out to no address, so it could never claim this swap"
+                    fee <= *max_fee && fee < quote.amount,
+                    "the relayer asks a fee of {fee} to pay an account"
                 );
             }
         }
@@ -427,6 +430,16 @@ impl User {
                 && terms.fits_windows((windows.min, windows.late)),
             "the relayer serves another deployment"
         );
+        match chain.stage {
+            Stage::Refunded => bail!("the maker refunded the swap"),
+            Stage::Claimed if chain.paid_out => {
+                return Ok(Paid {
+                    amount: 0,
+                    tx: None,
+                });
+            }
+            Stage::Open | Stage::Ready | Stage::Claimed => {}
+        }
         let to = match self.pay_to {
             Some(PayTo::Account(to)) => Some(to),
             Some(PayTo::Railgun(_)) | None => None,
@@ -434,6 +447,11 @@ impl User {
         let fee = match (to, &terms.payout_to) {
             (None, _) => terms.fee,
             (Some(_), Some(offered)) => offered.fee,
+            (Some(_), None) if chain.stage == Stage::Claimed => {
+                bail!(
+                    "the relayer pays out to no address now; the claimed swap waits for its payout"
+                )
+            }
             (Some(_), None) => {
                 bail!("the relayer pays out to no address now; the share stays secret")
             }
@@ -447,34 +465,24 @@ impl User {
 
         let ticket = swap.ticket.as_deref();
         let mut paid = None;
-        match chain.stage {
-            Stage::Refunded => bail!("the maker refunded the swap"),
-            Stage::Claimed if chain.paid_out => {
-                return Ok(Paid {
-                    amount: 0,
-                    tx: None,
-                });
-            }
-            Stage::Claimed => {}
-            Stage::Open | Stage::Ready => {
-                ensure!(
-                    to.is_some() || self.settlement.railgun_accepts(chain.token).await?,
-                    "Railgun is not taking the payout now; the share stays secret"
-                );
-                let window = self.claim_window(swap).await?;
-                let claimed = |chain: &OnChainSwap| chain.stage == Stage::Claimed;
-                let until = match window {
-                    Window::Until(end) => end.saturating_sub(CLAIM_MARGIN),
-                    _ => u64::MAX,
-                };
-                let sent = self
-                    .relayed(swap, || relayed.claim(relayer, ticket), claimed, until)
-                    .await?;
-                self.caught_up(swap, claimed).await?;
-                paid = sent
-                    .filter(|sent| sent.transactions.len() == 2)
-                    .and_then(|sent| last(&sent));
-            }
+        if matches!(chain.stage, Stage::Open | Stage::Ready) {
+            ensure!(
+                to.is_some() || self.settlement.railgun_accepts(chain.token).await?,
+                "Railgun is not taking the payout now; the share stays secret"
+            );
+            let window = self.claim_window(swap).await?;
+            let claimed = |chain: &OnChainSwap| chain.stage == Stage::Claimed;
+            let until = match window {
+                Window::Until(end) => end.saturating_sub(CLAIM_MARGIN),
+                _ => u64::MAX,
+            };
+            let sent = self
+                .relayed(swap, || relayed.claim(relayer, ticket), claimed, until)
+                .await?;
+            self.caught_up(swap, claimed).await?;
+            paid = sent
+                .filter(|sent| sent.transactions.len() == 2)
+                .and_then(|sent| last(&sent));
         }
         if paid.is_none() {
             let paid_out = |chain: &OnChainSwap| chain.paid_out;
