@@ -120,6 +120,7 @@ sol! {
         function MIN_WINDOW() external view returns (uint256);
         function LATE_WINDOW() external view returns (uint256);
         function RAILGUN() external view returns (address);
+        function VAULT_LOGIC() external view returns (address);
     }
 
     #[sol(rpc)]
@@ -985,6 +986,14 @@ impl Settlement {
             })
             .await
             .copied()
+    }
+
+    pub async fn vault_logic(&self) -> Result<Address, Error> {
+        self.contract
+            .VAULT_LOGIC()
+            .call()
+            .await
+            .map_err(Error::contract)
     }
 
     pub async fn railgun_accepts(&self, token: Address) -> Result<bool, Error> {
