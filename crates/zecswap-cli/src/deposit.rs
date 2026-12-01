@@ -9,6 +9,7 @@ use zecswap_api::relayer::ShieldDeposit;
 use zecswap_chain::evm::Settlement;
 use zecswap_client::{Deposit, DepositDeployment, Depositor, FeeCap, RelayerApi};
 
+use crate::DEPOSIT_LOCK;
 use crate::show::{self, Ask, USD_DECIMALS};
 use crate::store::Store;
 
@@ -197,6 +198,7 @@ pub async fn waiting(store: &Store, network: Network, args: DepositArgs) -> Resu
 }
 
 pub async fn drive(store: &Store, wallet: &Depositor) -> Result<Drove> {
+    let _lock = store.lock(DEPOSIT_LOCK)?;
     let mut shielded = Vec::new();
     let keep = |index| {
         move |request: &ShieldDeposit| {

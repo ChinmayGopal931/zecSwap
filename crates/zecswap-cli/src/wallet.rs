@@ -2,6 +2,7 @@ use std::fmt;
 use std::io::{BufRead, IsTerminal, Read};
 
 use anyhow::{Context, Result, bail, ensure};
+use rand::{RngExt as _, rand_core::UnwrapErr, rngs::SysRng};
 use serde::Serialize;
 use zcash_address::ZcashAddress;
 use zcash_protocol::value::Zatoshis;
@@ -11,9 +12,10 @@ use zip321::{Payment, TransactionRequest};
 use crate::deposit::{self, DepositArgs};
 use crate::show::{self, Ask, ZEC_DECIMALS};
 use crate::store::Store;
-use crate::{ACCOUNT_NAME, Session};
+use crate::{ACCOUNT_NAME, Session, WALLET_LOCK};
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Created {
     address: String,
     restored_from: Option<u32>,
@@ -33,14 +35,44 @@ impl fmt::Display for Created {
 }
 
 pub async fn init(ctx: &mut Session, birthday: Option<u32>) -> Result<Created> {
+    let phrase = match (birthday, ctx.store.has_seed()) {
+        (Some(_), _) => Some(read_phrase()?),
+        (None, true) => None,
+        (None, false) => Some(Phrase::generate()),
+    };
+    let branch = UnwrapErr(SysRng).random_range(1..1 << 31);
+    init_with(ctx, phrase, birthday, branch).await
+}
+
+pub async fn init_with(
+    ctx: &mut Session,
+    phrase: Option<Phrase>,
+    birthday: Option<u32>,
+    branch: u32,
+) -> Result<Created> {
+    let _lock = ctx.store.lock(WALLET_LOCK)?;
     if ctx.wallet.derived_account()?.is_some() {
         bail!("this data directory already has a wallet");
     }
-    let phrase = match birthday {
-        Some(_) => read_phrase()?,
-        None => Phrase::generate(),
+    let seed = match ctx.store.has_seed() {
+        true => {
+            let kept = ctx.store.seed()?;
+            let same = match (&kept.phrase, &phrase) {
+                (_, None) => true,
+                (Some(kept), Some(typed)) => kept.words() == typed.words(),
+                (None, Some(_)) => false,
+            };
+            ensure!(
+                same,
+                "this data directory holds other recovery words: restore into an empty one"
+            );
+            kept
+        }
+        false => ctx
+            .store
+            .create_seed(phrase.context("no recovery words to start from")?)?,
     };
-    let seed = ctx.store.create_seed(phrase)?;
+    ctx.store.keep_key_branch(branch)?;
     let (account, _) = match birthday {
         Some(height) => {
             ctx.wallet
@@ -75,15 +107,20 @@ fn read_phrase() -> Result<Phrase> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Backup {
     words: String,
+    swap_key_branch: u32,
 }
 
 impl fmt::Display for Backup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (number, word) in self.words.split(' ').enumerate() {
-            writeln!(f, "{:>2}. {word}", number + 1)?;
-        }
+        writeln!(f, "{}", self.words)?;
+        writeln!(
+            f,
+            "swap key branch: {} (with the words, it rebuilds the keys of a swap still under way)",
+            self.swap_key_branch
+        )?;
         write!(
             f,
             "Anyone who sees these words can spend this wallet's ZEC and USD. Keep them offline."
@@ -100,6 +137,7 @@ pub fn backup(store: &Store) -> Result<Backup> {
     })?;
     Ok(Backup {
         words: phrase.words().to_owned(),
+        swap_key_branch: store.key_branch()?,
     })
 }
 
@@ -162,6 +200,7 @@ impl fmt::Display for Sent {
 }
 
 pub async fn send(ctx: &mut Session, payments: &[(String, u64)]) -> Result<Sent> {
+    let _lock = ctx.store.lock(WALLET_LOCK)?;
     let payments = payments
         .iter()
         .map(|(address, zatoshis)| {

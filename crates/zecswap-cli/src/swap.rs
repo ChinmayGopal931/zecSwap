@@ -15,7 +15,7 @@ use zecswap_core::JointAccount;
 
 use crate::show;
 use crate::store::Store;
-use crate::{Session, number, take_index};
+use crate::{Session, WALLET_LOCK, number, take_index};
 
 const STATE: &str = "swap.json";
 const CHAIN_POLL: Duration = Duration::from_secs(15);
@@ -40,7 +40,6 @@ pub struct SwapArgs {
 pub enum Payee {
     Account(PrivateKeySigner),
     Railgun { relayer: String, max_fee: u128 },
-    Watching,
 }
 
 pub enum Mode {
@@ -290,7 +289,6 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
                 max_fee,
             },
         ),
-        Payee::Watching => (Settlement::read_only(&rpc, contract)?, Route::Account),
     };
     let maker = MakerApi::new(maker)?;
     let seed = ctx.store.seed()?;
@@ -303,7 +301,8 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
         token,
         route,
     )
-    .with_max_open_fee(args.max_open_fee);
+    .with_max_open_fee(args.max_open_fee)
+    .with_key_branch(ctx.store.key_branch()?);
     match mode {
         Mode::Run => Ok(Report::Done(drive(ctx, &user, units).await?)),
         Mode::Quote => Ok(Report::Quote(quote(&ctx.store, &user, units).await?)),
@@ -312,6 +311,7 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
 }
 
 async fn quote(store: &Store, user: &User, units: u32) -> Result<QuoteShown> {
+    let _lock = store.lock(WALLET_LOCK)?;
     let quoted = user.quote(take_index(store)?, units).await?;
     let quote = &quoted.quote;
     Ok(QuoteShown {
@@ -406,6 +406,8 @@ async fn standing(store: &Store, user: &User) -> Result<Standing> {
 }
 
 pub async fn drive(ctx: &mut Session, user: &User, units: u32) -> Result<Done> {
+    let _lock = ctx.store.lock(WALLET_LOCK)?;
+    ctx.account()?;
     let mut run = start(&ctx.store, user, units).await?;
     let resumed = matches!(run.progress, Progress::Accepted(_));
     let swap = open(ctx, user, &mut run).await?;
@@ -643,10 +645,10 @@ async fn sweep_back(
             ctx.broadcast(txid).await?;
         }
         eprintln!("swept the deposit back in {txid}; waiting for it to be mined");
-        ctx.sync_until(|ctx| Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))
+        ctx.sync_until(|ctx| Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))
             .await?;
         anyhow::ensure!(
-            ctx.wallet.is_mined(txid)?,
+            ctx.wallet.is_confirmed(txid)?,
             "the sweep back {txid} expired unmined: type swap again to sweep afresh"
         );
     }

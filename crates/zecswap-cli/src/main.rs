@@ -298,10 +298,15 @@ async fn run(cli: Cli) -> Result<()> {
             max_open_fee,
         } => {
             let mode = swap.mode();
+            let keyed = std::env::var_os("USER_PRIVATE_KEY").is_some();
             let payee = match swap.relayer.clone() {
                 Some(relayer) => swap::Payee::Railgun { relayer, max_fee },
-                None if matches!(mode, swap::Mode::Run) => swap::Payee::Account(user_key()?),
-                None => swap::Payee::Watching,
+                None if keyed || matches!(mode, swap::Mode::Run) => {
+                    swap::Payee::Account(user_key()?)
+                }
+                None => anyhow::bail!(
+                    "--quote and --status need to know whom the swap pays: give --relayer for a Railgun swap, or set USER_PRIVATE_KEY for an account one"
+                ),
             };
             let args = swap::SwapArgs {
                 settings: swap.settings(),

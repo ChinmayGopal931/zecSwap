@@ -22,6 +22,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(20);
 const NEXT_INDEX: &str = "next-swap-index.json";
 pub const ACCOUNT_NAME: &str = "zecswap-cli";
 pub const FIRST_INDEX: u32 = 1 << 30;
+pub const WALLET_LOCK: &str = "wallet";
+pub const DEPOSIT_LOCK: &str = "deposit";
 
 pub fn take_index(store: &Store) -> Result<u32> {
     let index = store

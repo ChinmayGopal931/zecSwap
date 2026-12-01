@@ -3,14 +3,20 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use zecswap_core::Phrase;
 use zeroize::Zeroizing;
 
 const SEED: &str = "seed";
+const BRANCH: &str = "swap-keys.json";
 const ACCOUNT: u32 = 0;
+
+#[derive(Serialize, Deserialize)]
+struct KeyBranch {
+    branch: u32,
+}
 
 pub struct Seed {
     pub zcash: Zeroizing<Vec<u8>>,
@@ -101,6 +107,38 @@ impl Store {
             .open(&path)?
             .write_all(format!("{}\n", phrase.words()).as_bytes())?;
         Seed::from_phrase(phrase)
+    }
+
+    pub fn has_seed(&self) -> bool {
+        self.dir.join(SEED).exists()
+    }
+
+    pub fn key_branch(&self) -> Result<u32> {
+        Ok(self
+            .load::<KeyBranch>(BRANCH)?
+            .map_or(0, |kept| kept.branch))
+    }
+
+    pub fn keep_key_branch(&self, branch: u32) -> Result<u32> {
+        match self.load::<KeyBranch>(BRANCH)? {
+            Some(kept) => Ok(kept.branch),
+            None => {
+                self.save(BRANCH, &KeyBranch { branch })?;
+                Ok(branch)
+            }
+        }
+    }
+
+    pub fn lock(&self, name: &str) -> Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(format!("{name}.lock")))?;
+        file.try_lock().map_err(|_| {
+            anyhow!("another zecswap-cli command is working in this data directory: wait for it or stop it, then type this again")
+        })?;
+        Ok(file)
     }
 
     pub fn seed(&self) -> Result<Seed> {

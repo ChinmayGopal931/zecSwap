@@ -136,7 +136,7 @@ one JSON document on stdout.
 ```sh
 cargo run -p zecswap-cli -- --data-dir .testnet/user init             # new words, prints the address to fund
 cargo run -p zecswap-cli -- --data-dir .testnet/user init --restore --birthday 4600000 < words.txt
-cargo run -p zecswap-cli -- --data-dir .testnet/user backup           # prints the 24 words
+cargo run -p zecswap-cli -- --data-dir .testnet/user backup           # prints the 24 words and the swap key branch
 cargo run -p zecswap-cli -- --data-dir .testnet/user receive --amount 0.5   # a zcash: link and QR, then waits
 cargo run -p zecswap-cli -- --data-dir .testnet/user status
 cargo run -p zecswap-cli -- --data-dir .testnet/user swap --quote     # ZEC for USDC: the terms, nothing paid

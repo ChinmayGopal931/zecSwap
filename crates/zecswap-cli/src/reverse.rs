@@ -13,7 +13,7 @@ use zecswap_client::{MakerApi, RelayerApi, ServiceError};
 use crate::show;
 use crate::store::Store;
 use crate::swap::Settings;
-use crate::{Session, number, take_index};
+use crate::{Session, WALLET_LOCK, number, take_index};
 
 const STATE: &str = "reverse.json";
 const POLL: Duration = Duration::from_secs(15);
@@ -175,7 +175,8 @@ pub async fn run(ctx: &mut Session, args: ReverseArgs, mode: Mode, json: bool) -
         RelayerApi::new(args.relayer)?,
         token,
         args.max_fee,
-    );
+    )
+    .with_key_branch(ctx.store.key_branch()?);
     let funder = args
         .funder
         .map(|key| Settlement::connect(&rpc, contract, key))
@@ -199,6 +200,7 @@ pub struct Funding {
 }
 
 async fn quote(store: &Store, user: &ReverseUser, units: u32) -> Result<QuoteShown> {
+    let _lock = store.lock(WALLET_LOCK)?;
     let swap = user.quote(take_index(store)?, units).await?;
     Ok(QuoteShown {
         usd: swap.quote.terms.amount,
@@ -295,7 +297,13 @@ pub async fn drive(
     units: u32,
     refund: bool,
 ) -> Result<Done> {
+    let _lock = ctx.store.lock(WALLET_LOCK)?;
+    ctx.account()?;
     let mut run = start(&ctx.store, user, units, refund).await?;
+    if !run.accepted && run.refund_wanted {
+        let asked = anyhow::anyhow!("asked back before it was accepted: nothing was paid");
+        return Err(end(ctx, &mut run, asked));
+    }
     if !run.accepted {
         let mut swap = run.swap.clone();
         if let Err(e) = user.accept(&mut swap).await {
@@ -323,9 +331,12 @@ pub async fn drive(
         let now = user.settlement().now().await?;
         match chain.stage {
             Stage::Claimed => return receive(ctx, user, &mut run, account).await,
-            Stage::Refunded if chain.paid_out => {
+            Stage::Refunded if chain.paid_out && user.paid_out_deep(&run.swap).await? => {
                 finish(ctx, &mut run)?;
                 return Ok(done(&run.swap, Outcome::Refunded { usd: chain.amount }));
+            }
+            Stage::Refunded if chain.paid_out => {
+                eprintln!("  refunded and paid out; waiting for the payout to settle")
             }
             Stage::Refunded => refund_now(&ctx.store, user, &mut run).await?,
             Stage::Ready if now >= chain.t1 => refund_now(&ctx.store, user, &mut run).await?,
@@ -386,8 +397,12 @@ async fn fund(
     run: &mut Run,
 ) -> Result<()> {
     let mut shown = false;
-    while !user.funded(&run.swap).await? {
-        if user.settlement().now().await? > run.swap.quote.funding_deadline {
+    loop {
+        let (funded, now) = user.funded_by(&run.swap).await?;
+        if funded {
+            return Ok(());
+        }
+        if now > run.swap.quote.funding_deadline {
             let why = match run.refund_wanted {
                 true => "asked back before it was funded: nothing was paid",
                 false => "the swap was not funded by its deadline: nothing was paid",
@@ -411,7 +426,6 @@ async fn fund(
         }
         tokio::time::sleep(POLL).await;
     }
-    Ok(())
 }
 
 async fn show_calls(user: &ReverseUser, run: &Run, json: bool) -> Result<()> {
@@ -518,9 +532,9 @@ async fn receive(
             ctx.broadcast(txid).await?;
         }
         eprintln!("  swept in {txid}; waiting for it to be mined");
-        ctx.sync_until(|ctx| Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))
+        ctx.sync_until(|ctx| Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))
             .await?;
-        if ctx.wallet.is_mined(txid)? {
+        if ctx.wallet.is_confirmed(txid)? {
             let fee = ctx.wallet.fee(txid)?.unwrap_or_default();
             finish(ctx, run)?;
             return Ok(done(
