@@ -95,7 +95,6 @@ impl PayTo {
                 .parse()
                 .context("neither an 0x account nor a 0zk Railgun address")?,
         };
-        ensure!(address != Address::ZERO, "the zero address cannot be paid");
         Ok(PayTo::Account(address))
     }
 }
@@ -209,8 +208,15 @@ impl User {
         if let Some(PayTo::Account(to)) = self.pay_to {
             let vault_logic = self.settlement.vault_logic().await?;
             ensure!(
-                ![self.settlement.contract(), railgun, vault_logic].contains(&to),
-                "the contract never pays {to}: it is ZecSwap's, Railgun's or the payout vaults' own contract"
+                ![
+                    Address::ZERO,
+                    self.settlement.contract(),
+                    self.token,
+                    railgun,
+                    vault_logic
+                ]
+                .contains(&to),
+                "the contract never pays {to}: it is the zero address, or ZecSwap's, the token's, Railgun's or the payout vaults' own contract"
             );
         }
         ensure!(quote.chain_id == chain_id, "the quote is for another chain");
@@ -343,6 +349,13 @@ impl User {
 
     async fn claim_to_account(&self, swap: &UserSwap) -> Result<Paid> {
         let chain = self.state(swap).await?;
+        let to = match self.pay_to {
+            None => chain.user,
+            Some(PayTo::Account(to)) => to,
+            Some(PayTo::Railgun(_)) => {
+                bail!("a payout into a Railgun wallet goes through a relayer")
+            }
+        };
         match chain.stage {
             Stage::Refunded => bail!("the maker refunded the swap"),
             Stage::Claimed if chain.paid_out => {
@@ -360,13 +373,6 @@ impl User {
                     .await?;
             }
         }
-        let to = match self.pay_to {
-            None => chain.user,
-            Some(PayTo::Account(to)) => to,
-            Some(PayTo::Railgun(_)) => {
-                bail!("a payout into a Railgun wallet goes through a relayer")
-            }
-        };
         let tx = self
             .settlement
             .payout_to(swap.swap_id, &self.terms(swap)?, to, 0, &[])
