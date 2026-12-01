@@ -636,7 +636,7 @@ impl Shrinks for cli::Plan {
             calms: [skew],
             also: [
                 mood, service, fee, max_open_fee, railgun, multicall, units, funds, swaps, stale,
-                clears, deposits, reverse, restore,
+                clears, deposits, reverse, restore, to,
             ],
             apart: [weather, maker_line, relayer_line, sky, lightwalletd, kills],
         });

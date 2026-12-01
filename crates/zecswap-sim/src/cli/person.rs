@@ -16,7 +16,7 @@ use zecswap_client::{DepositDeployment, Depositor, MakerApi, RelayerApi, Route, 
 use zecswap_core::Phrase;
 
 use super::desk::{self, Aim, Kill, REVERSE, STATE, Tear};
-use super::{Funded, MAX_FEE, World};
+use super::{Elsewhere, Funded, MAX_FEE, World};
 use crate::panics::{Killed, Unsent};
 use crate::world::{CHAIN_ID, Skewed};
 
@@ -283,6 +283,7 @@ impl Person {
         world: Rc<World>,
         typing: u32,
         what: &'static str,
+        to: Option<String>,
     ) -> impl Future<Output = Result<(), String>> {
         let units = world.plan.units;
         async move {
@@ -305,7 +306,7 @@ impl Person {
                             json: false,
                         };
                         let refund = what == "reverse --refund";
-                        reverse::drive(&mut ctx, &user, &funding, units, refund)
+                        reverse::drive(&mut ctx, &user, &funding, units, refund, to)
                             .await
                             .map(|_| ())
                     }
@@ -314,7 +315,10 @@ impl Person {
                 _ => match Self::session(&world) {
                     Ok(mut ctx) => {
                         let user = Self::user(&world, typing);
-                        swap::drive(&mut ctx, &user, units).await.map(|_| ())
+                        match swap::paying(&ctx.store, user, to).await {
+                            Ok(user) => swap::drive(&mut ctx, &user, units).await.map(|_| ()),
+                            Err(e) => Err(e),
+                        }
                     }
                     Err(e) => Err(anyhow::Error::msg(e)),
                 },
@@ -330,7 +334,8 @@ impl Person {
         self.note(format!(
             "the person types `{what}` in another terminal (typing {typing})"
         ));
-        let command = Self::command(world.clone(), typing, what);
+        world.desk.given.replace(None);
+        let command = Self::command(world.clone(), typing, what, None);
         let outcome = ended(spawn_local(Skewed::new(world.plan.skew, command)).await);
         let held_off = matches!(&outcome, Typed::Ended(Err(e)) if e.contains(LOCKED));
         world.concurrent.set(world.concurrent.get() || !held_off);
@@ -341,13 +346,22 @@ impl Person {
         }
     }
 
-    async fn typed(&self, kill: Option<Kill>, what: &'static str) -> Typed {
+    async fn typed(&self, kill: Option<Kill>, what: &'static str, to: Option<String>) -> Typed {
         let world = self.world.clone();
         let typing = world.typed.get() + 1;
         world.typed.set(typing);
-        self.note(format!("the person types `{what}` (typing {typing})"));
+        let elsewhere = match to {
+            Some(_) => " --to elsewhere",
+            None => "",
+        };
+        self.note(format!(
+            "the person types `{what}{elsewhere}` (typing {typing})"
+        ));
+        if what != "deposit" {
+            world.desk.given.replace(to.clone());
+        }
         let tear = self.arm(kill);
-        let command = Self::command(world.clone(), typing, what);
+        let command = Self::command(world.clone(), typing, what, to);
         let mut task = spawn_local(Skewed::new(world.plan.skew, command));
         let aimed = self.aimed(kill, Instant::now());
         tokio::pin!(aimed);
@@ -414,10 +428,30 @@ impl Person {
 
     async fn swap_once(&self, swap: u32, kills: &mut Vec<Kill>, done: &mut BTreeSet<B256>) {
         let world = self.world.clone();
+        let (target, mistakes) = match world.plan.railgun {
+            true => (
+                world.elsewhere.railgun.clone(),
+                &world.elsewhere.mistyped_railgun,
+            ),
+            false => (
+                world.elsewhere.account.to_string(),
+                &world.elsewhere.mistyped_account,
+            ),
+        };
         let mut fruitless = 0;
+        let (mut first, mut settled_first) = (true, false);
         for _ in 0..MOST_TYPINGS {
             let kill = kills.first().copied();
-            let typed = self.typed(kill, "swap").await;
+            let to = match world.plan.to {
+                Some(Elsewhere::Always) if !settled_first => Some(target.clone()),
+                Some(Elsewhere::First) if first && !settled_first => Some(target.clone()),
+                Some(Elsewhere::Late) if !first && !settled_first => Some(target.clone()),
+                Some(Elsewhere::Mistyped(n)) if first => Some(mistake(mistakes, n)),
+                Some(Elsewhere::Mistyped(_)) if !settled_first => Some(target.clone()),
+                _ => None,
+            };
+            first = false;
+            let typed = self.typed(kill, "swap", to).await;
             let rest = match typed {
                 Typed::Killed => {
                     kills.remove(0);
@@ -426,6 +460,11 @@ impl Person {
                 Typed::Unsent => {
                     kills.remove(0);
                     self.rest(world.typed.get())
+                }
+                Typed::Ended(Err(e)) if e.contains("before paying elsewhere") => {
+                    self.note("the person finishes the swap under way first".into());
+                    settled_first = true;
+                    5
                 }
                 Typed::Ended(Err(e)) if e.contains("another version's") => {
                     let finished = world.scratch.0.join(format!("{STATE}.finished-{swap}"));
@@ -472,6 +511,9 @@ impl Person {
             .map(|at| Instant::now() + Duration::from_secs(at));
         let mut refund = false;
         let mut fruitless = 0;
+        let (mut first, mut settled_first) = (true, false);
+        let target = world.elsewhere.zcash.clone();
+        let mistakes = &world.elsewhere.mistyped_zcash;
         for _ in 0..MOST_TYPINGS {
             refund |= refund_at.is_some_and(|at| Instant::now() >= at);
             let interrupt = refund_at.filter(|_| !refund).map(|at| {
@@ -489,12 +531,27 @@ impl Person {
                 true => "reverse --refund",
                 false => "reverse",
             };
-            let typed = self.typed(kill, what).await;
+            let to = match (refund || settled_first, reversing.plan.to) {
+                (true, _) => None,
+                (false, Some(Elsewhere::Always)) => Some(target.clone()),
+                (false, Some(Elsewhere::First)) if first => Some(target.clone()),
+                (false, Some(Elsewhere::Late)) if !first => Some(target.clone()),
+                (false, Some(Elsewhere::Mistyped(n))) if first => Some(mistake(mistakes, n)),
+                (false, Some(Elsewhere::Mistyped(_))) => Some(target.clone()),
+                _ => None,
+            };
+            first = false;
+            let typed = self.typed(kill, what, to).await;
             let rest = match typed {
                 Typed::Killed if kills.is_empty() => 2,
                 Typed::Killed | Typed::Unsent => {
                     kills.remove(0);
                     kill.map_or(0, |kill| kill.rest)
+                }
+                Typed::Ended(Err(e)) if e.contains("before sending elsewhere") => {
+                    self.note("the person finishes the reverse swap under way first".into());
+                    settled_first = true;
+                    5
                 }
                 Typed::Ended(_) => self.rest(world.typed.get()),
             };
@@ -580,7 +637,7 @@ impl Person {
             sleep_until(world.start + Duration::from_secs(at)).await;
             loop {
                 let kill = kills.first().copied();
-                match self.typed(kill, "deposit").await {
+                match self.typed(kill, "deposit", None).await {
                     Typed::Killed => {
                         kills.remove(0);
                         sleep(Duration::from_secs(kill.map_or(0, |kill| kill.rest))).await;
@@ -595,7 +652,7 @@ impl Person {
     pub async fn last_deposit(self) -> Result<(), String> {
         let mut last = Err("never typed".into());
         for _ in 0..3 {
-            last = match self.typed(None, "deposit").await {
+            last = match self.typed(None, "deposit", None).await {
                 Typed::Ended(result) => result,
                 Typed::Killed | Typed::Unsent => Err("killed".into()),
             };
@@ -605,6 +662,14 @@ impl Person {
             sleep(Duration::from_secs(60)).await;
         }
         last
+    }
+}
+
+fn mistake(mistakes: &[String], n: u64) -> String {
+    let n = n as usize;
+    match n % 2 {
+        0 => mistakes[0].clone(),
+        _ => mistakes[1 + n / 2 % (mistakes.len() - 1)].clone(),
     }
 }
 
