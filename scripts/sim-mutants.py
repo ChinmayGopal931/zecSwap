@@ -966,7 +966,7 @@ MUTANTS = {
         (CLI_SWAP, "        && !run.finished\n", "        && run.finished\n"),
     ]),
     "cli-other-versions-overwritten": (COMMAND, [
-        (CLI_SWAP, "    let saved = store.load::<Run>(STATE).with_context(|| {", "    let saved = store.load::<Run>(STATE).or_else(|_| Ok::<_, anyhow::Error>(None)).with_context(|| {"),
+        (CLI_SWAP, "        .load::<Run>(STATE)\n        .with_context(", "        .load::<Run>(STATE)\n        .or_else(|_| Ok::<_, anyhow::Error>(None))\n        .with_context("),
     ]),
     "cli-request-unsaved": (COMMAND, [
         (CLI_DEPOSIT, "            store.save(PENDING, &pending)\n", "            let _ = pending;\n            Ok(())\n"),
@@ -995,6 +995,58 @@ MUTANTS = {
     ]),
     "cli-reverse-unfinished-replaced": (COMMAND, [
         (CLI_REVERSE, "        && !run.finished\n", "        && run.finished\n"),
+    ]),
+    "cli-recipient-unsaved": (COMMAND, [
+        (CLI_SWAP, "        sweep: None,\n        to,\n", "        sweep: None,\n        to: None,\n"),
+    ]),
+    "cli-recipient-switched": (COMMAND, [
+        (CLI_SWAP, "            if given.is_some() && given != saved_to {", "            if false {"),
+    ]),
+    "cli-recipient-inherited": (COMMAND, [
+        (CLI_SWAP, "    let saved = load(store)?.filter(|run| !run.finished);\n", "    let saved = load(store)?;\n"),
+    ]),
+    "cli-unpayable-account-accepted": (COMMAND, [
+        (
+            USER,
+            "        if let Some(PayTo::Account(to)) = self.pay_to {\n            let vault_logic",
+            "        if let Some(PayTo::Account(to)) = None::<PayTo> {\n            let vault_logic",
+        ),
+    ]),
+    "cli-checksum-unchecked": (COMMAND, [
+        (
+            USER,
+            "            true => Address::parse_checksummed(format!(\"0x{digits}\"), None)\n",
+            "            true => digits.parse::<Address>()\n",
+        ),
+    ]),
+    "cli-route-unchecked": (COMMAND, [
+        (USER, "        match (&self.route, to) {\n", "        match (&Route::Account, PayTo::Account(Address::ZERO)) {\n"),
+    ]),
+    "cli-account-payout-home": (COMMAND, [
+        (USER, "            Some(PayTo::Account(to)) => to,\n", "            Some(PayTo::Account(_)) => chain.user,\n"),
+    ]),
+    "cli-railgun-payout-home": (COMMAND, [
+        (
+            USER,
+            "            Some(PayTo::Railgun(receiver)) => receiver.note(&keys.note_entropy)?,\n",
+            "            Some(PayTo::Railgun(_)) => self.railgun.note(&keys.note_entropy)?,\n",
+        ),
+    ]),
+    "cli-reverse-recipient-unsaved": (COMMAND, [
+        (CLI_REVERSE, "        swept: 0,\n        to,\n", "        swept: 0,\n        to: None,\n"),
+    ]),
+    "cli-reverse-recipient-switched": (COMMAND, [
+        (CLI_REVERSE, "        if to.is_some() && to != run.to {\n", "        if false {\n"),
+    ]),
+    "cli-reverse-recipient-unchecked": (COMMAND, [
+        (CLI_REVERSE, "    if let Some(to) = &to {\n        SweepIntent::recipient(", "    if let Some(to) = None::<&String> {\n        SweepIntent::recipient("),
+    ]),
+    "cli-reverse-sweeps-home": (COMMAND, [
+        (
+            CLI_REVERSE,
+            "                    Some(to) => to.parse().context(\"the saved destination\")?,\n",
+            "                    Some(_) => ctx.wallet.fresh_address(ctx.account()?)?.parse()?,\n",
+        ),
     ]),
     "cli-sweep-unsaved": (COMMAND, [
         (CLI_SWAP, "            run.sweep = Some(*txid.as_ref());\n            ctx.store.save(STATE, run)?;\n", ""),

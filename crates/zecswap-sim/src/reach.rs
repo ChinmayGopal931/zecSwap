@@ -1209,6 +1209,13 @@ fn finishes(report: &Cli, how: fn(&cli::Finish) -> bool) -> bool {
     swaps.is_some_and(|mut swaps| swaps.any(how))
 }
 
+fn paid_elsewhere(report: &Cli) -> bool {
+    matches!(
+        report.plan.to,
+        Some(cli::Elsewhere::Always | cli::Elsewhere::First | cli::Elsewhere::Mistyped(_))
+    ) && finishes(report, |end| matches!(end, cli::Finish::Paid(_)))
+}
+
 fn aimed(report: &Cli, how: fn(&cli::Aim) -> bool) -> bool {
     report.plan.kills.iter().any(|kill| how(&kill.aim))
 }
@@ -1340,6 +1347,39 @@ const CLI: &[Situation<Cli>] = &[
     ("reverse: killed around receiving the ZEC", |r| {
         has(r, "the cli was killed before Reverse(ReceiveOut)")
             || has(r, "the cli was killed after Reverse(Receive)")
+    }),
+    ("--to: a swap paid another account", |r| {
+        !r.plan.railgun && paid_elsewhere(r)
+    }),
+    ("--to: a swap paid another Railgun wallet", |r| {
+        r.plan.railgun && paid_elsewhere(r)
+    }),
+    (
+        "--to: a recipient named after the swap began, refused",
+        |r| has(r, "the person finishes the swap under way first"),
+    ),
+    ("--to: named for the first of two swaps only", |r| {
+        r.plan.to == Some(cli::Elsewhere::Once)
+    }),
+    ("--to: a mistyped recipient first", |r| {
+        matches!(r.plan.to, Some(cli::Elsewhere::Mistyped(_)))
+    }),
+    ("reverse --to: the ZEC sent to another wallet", |r| {
+        reversing(r, |reverse| {
+            matches!(
+                reverse.to,
+                Some(cli::Elsewhere::Always | cli::Elsewhere::First | cli::Elsewhere::Mistyped(_))
+            )
+        }) && reversed(r, |end| matches!(end, cli::Reversal::Received(_)))
+    }),
+    (
+        "reverse --to: a recipient named after the swap began, refused",
+        |r| has(r, "the person finishes the reverse swap under way first"),
+    ),
+    ("reverse --to: a mistyped address first", |r| {
+        reversing(r, |reverse| {
+            matches!(reverse.to, Some(cli::Elsewhere::Mistyped(_)))
+        })
     }),
     ("reverse: the receiving sweep's broadcast refused", |r| {
         has(

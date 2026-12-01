@@ -2,6 +2,7 @@ use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek::traits::IsIdentity;
 use hmac::{Hmac, Mac};
 use light_poseidon::{Poseidon, PoseidonHasher};
 use sha2::{Digest, Sha256, Sha512};
@@ -11,6 +12,11 @@ use crate::note::{OutputCiphertext, Received, ShieldNote};
 use crate::{Error, address, babyjubjub};
 
 const SPENDING_PATH: [u32; 4] = [44, 1984, 0, 0];
+const EVM: u8 = 0;
+const FIELD: [u8; 32] = [
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+];
 const VIEWING_PATH: [u32; 4] = [420, 1984, 0, 0];
 
 pub struct Keys {
@@ -81,9 +87,36 @@ impl Keys {
 }
 
 impl Receiver {
+    pub fn from_address(address: &str, chain_id: u64) -> Result<Self, Error> {
+        match address::decode(address)? {
+            (receiver, None) => Ok(receiver),
+            (receiver, Some((EVM, id))) if id == chain_id => Ok(receiver),
+            _ => Err(Error::Address("it is for another chain")),
+        }
+    }
+
     pub fn address(&self) -> String {
         address::encode(self)
     }
+
+    pub fn note(&self, entropy: &[u8; 32]) -> Result<ShieldNote, Error> {
+        receivable(self)?;
+        Ok(ShieldNote::new(self, entropy))
+    }
+}
+
+pub(crate) fn receivable(receiver: &Receiver) -> Result<(), Error> {
+    if receiver.master_public_key >= FIELD {
+        return Err(Error::Address("its master public key is past the field"));
+    }
+    let point = CompressedEdwardsY(receiver.viewing_public_key)
+        .decompress()
+        .filter(|point| point.compress().to_bytes() == receiver.viewing_public_key)
+        .ok_or(Error::Address("its viewing key is no point"))?;
+    if point.is_identity() || !point.is_torsion_free() {
+        return Err(Error::Address("its viewing key has a small order"));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "sim")]

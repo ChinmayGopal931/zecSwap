@@ -115,5 +115,207 @@
       "blindedSenderViewingKey": "0x1cae2ad2f1ce7542dc62b17f1b16a7269bc8204ac9efde29bd009b46529a7e0b",
       "memo": "0x6c56cf8326a07b19c20da54462ff2d"
     }
+  ],
+  "addresses": [
+    {
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg5p6e9mp",
+      "wallet": 0,
+      "chain": null
+    },
+    {
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8le6unpd9kxwatwq80jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg5xhkkhn",
+      "wallet": 0,
+      "chain": {
+        "type": 0,
+        "id": 1
+      }
+    },
+    {
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8le6unpd9kx0h6c5l0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg58u3cnc",
+      "wallet": 0,
+      "chain": {
+        "type": 0,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8le6unpd9kxwatw380jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg59gu3lp",
+      "wallet": 0,
+      "chain": {
+        "type": 0,
+        "id": 137
+      }
+    },
+    {
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8le6umpd9kx0h6c5l0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg530yydz",
+      "wallet": 0,
+      "chain": {
+        "type": 1,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qyshnlgrjhycpzkj7zum9tdx6xump9p40y6ky2gq4qwsuflj7c5j4rv7j6fe3z53lu4vzeqppnnkaqfsv0w4rjlpgmvcc8zyjgmwx6gnamztknd94ah52jp72g9",
+      "wallet": 1,
+      "chain": null
+    },
+    {
+      "address": "0zk1qyshnlgrjhycpzkj7zum9tdx6xump9p40y6ky2gq4qwsuflj7c5j5unpd9kxwatwqy4vzeqppnnkaqfsv0w4rjlpgmvcc8zyjgmwx6gnamztknd94ah524v3eyh",
+      "wallet": 1,
+      "chain": {
+        "type": 0,
+        "id": 1
+      }
+    },
+    {
+      "address": "0zk1qyshnlgrjhycpzkj7zum9tdx6xump9p40y6ky2gq4qwsuflj7c5j5unpd9kx0h6c5u4vzeqppnnkaqfsv0w4rjlpgmvcc8zyjgmwx6gnamztknd94ah5258khqu",
+      "wallet": 1,
+      "chain": {
+        "type": 0,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qyshnlgrjhycpzkj7zum9tdx6xump9p40y6ky2gq4qwsuflj7c5j5unpd9kxwatw3y4vzeqppnnkaqfsv0w4rjlpgmvcc8zyjgmwx6gnamztknd94ah52knm7v9",
+      "wallet": 1,
+      "chain": {
+        "type": 0,
+        "id": 137
+      }
+    },
+    {
+      "address": "0zk1qyshnlgrjhycpzkj7zum9tdx6xump9p40y6ky2gq4qwsuflj7c5j5umpd9kx0h6c5u4vzeqppnnkaqfsv0w4rjlpgmvcc8zyjgmwx6gnamztknd94ah52z5rt7x",
+      "wallet": 1,
+      "chain": {
+        "type": 1,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qyz7z2y3ur9zjg5cp4zkpfr336cxrz6jk6x390uqvf08u2k7a9kperv7j6fe3z53luclgyrqf6neekjc8gxg9qpwu23cdujgkcp9t70vvvlhnndpk4zs6qmc3mx",
+      "wallet": 2,
+      "chain": null
+    },
+    {
+      "address": "0zk1qyz7z2y3ur9zjg5cp4zkpfr336cxrz6jk6x390uqvf08u2k7a9kpcunpd9kxwatwqyclgyrqf6neekjc8gxg9qpwu23cdujgkcp9t70vvvlhnndpk4zs68khzh5",
+      "wallet": 2,
+      "chain": {
+        "type": 0,
+        "id": 1
+      }
+    },
+    {
+      "address": "0zk1qyz7z2y3ur9zjg5cp4zkpfr336cxrz6jk6x390uqvf08u2k7a9kpcunpd9kx0h6c5uclgyrqf6neekjc8gxg9qpwu23cdujgkcp9t70vvvlhnndpk4zs6xasvnl",
+      "wallet": 2,
+      "chain": {
+        "type": 0,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qyz7z2y3ur9zjg5cp4zkpfr336cxrz6jk6x390uqvf08u2k7a9kpcunpd9kxwatw3yclgyrqf6neekjc8gxg9qpwu23cdujgkcp9t70vvvlhnndpk4zs6yfa9lx",
+      "wallet": 2,
+      "chain": {
+        "type": 0,
+        "id": 137
+      }
+    },
+    {
+      "address": "0zk1qyz7z2y3ur9zjg5cp4zkpfr336cxrz6jk6x390uqvf08u2k7a9kpcumpd9kx0h6c5uclgyrqf6neekjc8gxg9qpwu23cdujgkcp9t70vvvlhnndpk4zs6sw9sd9",
+      "wallet": 2,
+      "chain": {
+        "type": 1,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qyyk2cg7fgc97laxkksllcjzl8xqvs7hgmeycw2e0qpwgqxs7nf04rv7j6fe3z53l7m7nc2kuahcltavtpnzukpxmpa08a323qz49dslgpxmk5ewn20xysjtwkh",
+      "wallet": 3,
+      "chain": null
+    },
+    {
+      "address": "0zk1qyyk2cg7fgc97laxkksllcjzl8xqvs7hgmeycw2e0qpwgqxs7nf05unpd9kxwatwqxm7nc2kuahcltavtpnzukpxmpa08a323qz49dslgpxmk5ewn20xyhlya69",
+      "wallet": 3,
+      "chain": {
+        "type": 0,
+        "id": 1
+      }
+    },
+    {
+      "address": "0zk1qyyk2cg7fgc97laxkksllcjzl8xqvs7hgmeycw2e0qpwgqxs7nf05unpd9kx0h6c57m7nc2kuahcltavtpnzukpxmpa08a323qz49dslgpxmk5ewn20xyk5rn7w",
+      "wallet": 3,
+      "chain": {
+        "type": 0,
+        "id": 11155111
+      }
+    },
+    {
+      "address": "0zk1qyyk2cg7fgc97laxkksllcjzl8xqvs7hgmeycw2e0qpwgqxs7nf05unpd9kxwatw3xm7nc2kuahcltavtpnzukpxmpa08a323qz49dslgpxmk5ewn20xy5qw6jh",
+      "wallet": 3,
+      "chain": {
+        "type": 0,
+        "id": 137
+      }
+    },
+    {
+      "address": "0zk1qyyk2cg7fgc97laxkksllcjzl8xqvs7hgmeycw2e0qpwgqxs7nf05umpd9kx0h6c57m7nc2kuahcltavtpnzukpxmpa08a323qz49dslgpxmk5ewn20xyq8k0q5",
+      "wallet": 3,
+      "chain": {
+        "type": 1,
+        "id": 11155111
+      }
+    }
+  ],
+  "refusedAddresses": [
+    {
+      "why": "another version",
+      "address": "0zk1qg4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg5g0sgd5",
+      "engine": "Incorrect address version"
+    },
+    {
+      "why": "another prefix",
+      "address": "0zx1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg52206xh",
+      "engine": "Invalid address prefix"
+    },
+    {
+      "why": "a broken checksum",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg5p6e9mq",
+      "engine": "Invalid checksum"
+    },
+    {
+      "why": "a truncated address",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqq5v4cgs",
+      "engine": "decodes"
+    },
+    {
+      "why": "a padding bit set",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg4uvdsxn",
+      "engine": "Non-zero padding: 128"
+    },
+    {
+      "why": "a character past the address",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg5qf7nva2",
+      "engine": "invalid string length: 128 (0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg5qf7nva2). Expected (8..127)"
+    },
+    {
+      "why": "a master public key past the field",
+      "address": "0zk1qycxgnnjuyc6q2dc2pzmdqvptpwjsvlgfpumjuy3g0sltylsqqqqdrv7j6fe3z53ll0jm7u592n0hr8elesd0xzv6y9jpdvsyln80m95jcxhvnmagfqg59zmdg0",
+      "engine": "decodes"
+    },
+    {
+      "why": "a viewing key that is no point",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53lupqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2ntq2x",
+      "engine": "decodes"
+    },
+    {
+      "why": "the identity as viewing key",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53luqsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqn0f9ca",
+      "engine": "decodes"
+    },
+    {
+      "why": "a viewing key of order two",
+      "address": "0zk1qy4v02p5zkq0zfpaxhz79j5tslrv8c44d80d8jr2fuecrtxlp8lemrv7j6fe3z53llk0lllllllllllllllllllllllllllllllllllllllllllllllh7aznflf",
+      "engine": "decodes"
+    }
   ]
 }

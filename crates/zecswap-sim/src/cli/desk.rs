@@ -112,6 +112,7 @@ pub struct Kept {
     pub tip: u32,
     pub run: Run,
     pub branch: u32,
+    pub given: Option<String>,
 }
 
 pub struct Desk {
@@ -124,6 +125,7 @@ pub struct Desk {
     pub kept: RefCell<Vec<Kept>>,
     pub pending: RefCell<Vec<(u64, Pending)>>,
     pub reversed: RefCell<Vec<Reversed>>,
+    pub given: RefCell<Option<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -149,6 +151,8 @@ pub struct Reverse {
     pub joint_account: Option<IgnoredAny>,
     pub refund_wanted: bool,
     pub receive: Option<[u8; 32]>,
+    #[serde(default)]
+    pub to: Option<String>,
     pub finished: bool,
 }
 
@@ -178,6 +182,7 @@ pub struct Reversed {
     pub tip: u32,
     pub reverse: Reverse,
     pub branch: u32,
+    pub given: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -210,6 +215,7 @@ pub struct Run {
     pub deposit: Option<[u8; 32]>,
     #[serde(default)]
     pub sweep: Option<[u8; 32]>,
+    pub to: Option<String>,
     pub finished: bool,
 }
 
@@ -356,6 +362,7 @@ impl Desk {
         };
         let (wall, tip) = (wall_now(), self.ledger.tip().0);
         let branch = Store::new(&self.dir).key_branch().unwrap_or(0);
+        let given = self.given.borrow().clone();
         match value {
             Kind::Pending(pending) => {
                 let at = self.start.elapsed().as_millis() as u64;
@@ -366,6 +373,7 @@ impl Desk {
                 tip,
                 run,
                 branch,
+                given,
             }),
             Kind::Reverse(reverse) => {
                 let at = self.node.head().0;
@@ -375,6 +383,7 @@ impl Desk {
                     tip,
                     reverse,
                     branch,
+                    given,
                 });
             }
             Kind::Nothing => {}

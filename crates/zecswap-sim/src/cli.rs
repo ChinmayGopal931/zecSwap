@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use alloy::primitives::{Address, B256, U256, keccak256};
 use alloy::signers::local::PrivateKeySigner;
+use alloy::sol_types::SolCall;
 use orchard::keys::{FullViewingKey, Scope, SpendingKey};
 use tokio::task::spawn_local;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -54,6 +55,7 @@ const PAYMENT_FEE: u64 = 10_000;
 const SWAP_TIME: u64 = TO_T0 + T0_TO_T1 + LATE_WINDOW + 30 * 60;
 const UNTRUSTED: u64 = 10;
 const OWN: usize = 0;
+const STRANGER: usize = 1;
 const CLAIMED: u8 = 3;
 const REFUNDED: u8 = 4;
 const CONFIRMED: u32 = 9;
@@ -97,6 +99,15 @@ pub struct Deposits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elsewhere {
+    Always,
+    First,
+    Late,
+    Mistyped(u64),
+    Once,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Funded {
     Key,
     Calls(u64),
@@ -109,6 +120,7 @@ pub struct Reversing {
     pub funded: Funded,
     pub refund_at: Option<u64>,
     pub alongside: bool,
+    pub to: Option<Elsewhere>,
     pub kills: Vec<Kill>,
 }
 
@@ -135,6 +147,7 @@ pub struct Plan {
     pub deposits: Option<Deposits>,
     pub reverse: Option<Reversing>,
     pub restore: bool,
+    pub to: Option<Elsewhere>,
 }
 
 fn reachable(mood: Mood, fee: Fee, max_open_fee: u64) -> Vec<Step> {
@@ -205,6 +218,7 @@ impl Plan {
             deposits: None,
             reverse: None,
             restore: false,
+            to: None,
         }
     }
 
@@ -249,6 +263,8 @@ impl Plan {
             .collect();
         let deposits = (roll("deposits", 4) == 0).then(|| Self::deposits(seed, calm));
         let reverse = (roll("reverse", 4) == 0).then(|| Self::reversing(seed, calm));
+        let railgun = roll("route", 4) != 0;
+        let swaps = 1 + u32::from(roll("swaps", 4) == 0);
         let mut plan = Self {
             weather: Weather {
                 reorg: up_to("reorg", 20),
@@ -275,7 +291,7 @@ impl Plan {
             },
             fee,
             max_open_fee,
-            railgun: roll("route", 4) != 0,
+            railgun,
             multicall: roll("multicall", 2) == 0,
             units: 1 + roll("units", 2) as u32,
             sky: Sky {
@@ -310,7 +326,7 @@ impl Plan {
                 7 => Funds::Short,
                 _ => Funds::Unconfirmed,
             },
-            swaps: 1 + u32::from(roll("swaps", 4) == 0),
+            swaps,
             stale: roll("stale", 12) == 0,
             kills,
             skew: match calm {
@@ -324,6 +340,17 @@ impl Plan {
             deposits,
             reverse,
             restore: roll("restore", 8) == 0,
+            to: match roll("to", 8) {
+                0 => Some(Elsewhere::Always),
+                1 => Some(Elsewhere::First),
+                2 => Some(Elsewhere::Late),
+                3 if !railgun => Some(Elsewhere::Always),
+                4 if !railgun => Some(Elsewhere::First),
+                5 => Some(Elsewhere::Mistyped(roll("to-mistake", 64))),
+                6 if !railgun => Some(Elsewhere::Mistyped(roll("to-mistake", 64))),
+                7 if swaps > 1 => Some(Elsewhere::Once),
+                _ => None,
+            },
         };
         let focus = match kind {
             40.. => roll("focus", 20),
@@ -485,6 +512,13 @@ impl Plan {
             },
             refund_at: (pick("refund", 0, 6) == 0).then(|| 60 + pick("refund-at", 0, 40 * 60)),
             alongside: pick("alongside", 0, 2) == 0,
+            to: match pick("to", 0, 6) {
+                0 => Some(Elsewhere::Always),
+                1 => Some(Elsewhere::First),
+                2 => Some(Elsewhere::Late),
+                3 => Some(Elsewhere::Mistyped(pick("to-mistake", 0, 64))),
+                _ => None,
+            },
             kills,
         }
     }
@@ -522,7 +556,7 @@ impl Plan {
             })
             .collect();
         format!(
-            "{:?} {} fee {:?} funds {:?}{}{}{}{}{} kills [{}]",
+            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{} kills [{}]",
             self.mood,
             if self.railgun { "railgun" } else { "account" },
             self.fee,
@@ -530,6 +564,8 @@ impl Plan {
             if self.swaps > 1 { " two swaps" } else { "" },
             if self.stale { " stale file" } else { "" },
             if self.restore { " restored" } else { "" },
+            self.to
+                .map_or(String::new(), |to| format!(" to elsewhere {to:?}")),
             if self.deposits.is_some() {
                 " deposits"
             } else {
@@ -538,14 +574,17 @@ impl Plan {
             self.reverse
                 .as_ref()
                 .map_or(String::new(), |reverse| format!(
-                    " reverse {:?} {:?} {:?}{}",
+                    " reverse {:?} {:?} {:?}{}{}",
                     reverse.mood,
                     reverse.service,
                     reverse.funded,
                     reverse.refund_at.map_or(String::new(), |at| format!(
                         " refund at {at}s{}",
                         if reverse.alongside { " beside it" } else { "" }
-                    ))
+                    )),
+                    reverse
+                        .to
+                        .map_or(String::new(), |to| format!(" to elsewhere {to:?}"))
                 )),
             kills.join(", ")
         )
@@ -679,6 +718,7 @@ pub(crate) struct World {
     pub relayer_wire: Arc<dyn zecswap_client::Wire>,
     pub depositing: Option<Depositing>,
     pub reversing: Option<ReverseWorld>,
+    pub elsewhere: Recipients,
     pub scratch: Scratch,
     pub start: Instant,
     pub born: Cell<bool>,
@@ -703,6 +743,47 @@ fn branches(seed: Seed) -> (u32, u32) {
             second
         },
     )
+}
+
+pub(crate) struct Recipients {
+    pub railgun_seed: [u8; 32],
+    pub railgun: String,
+    pub account: Address,
+    pub zcash: String,
+    pub mistyped_account: Vec<String>,
+    pub mistyped_railgun: Vec<String>,
+    pub mistyped_zcash: Vec<String>,
+}
+
+fn vault_logic(chain: &Chain) -> Address {
+    let call = zecswap_chain::evm::IZecSwap::VAULT_LOGICCall {};
+    let answer = chain
+        .node
+        .view_at(
+            chain.node.head().0,
+            chain.contract,
+            call.abi_encode().into(),
+        )
+        .expect("the contract answers");
+    zecswap_chain::evm::IZecSwap::VAULT_LOGICCall::abi_decode_returns(&answer).expect("an address")
+}
+
+fn mistyped_checksum(account: Address) -> String {
+    let written = account.to_string();
+    (2..written.len())
+        .filter_map(|at| {
+            let digit = written.as_bytes()[at];
+            let other = match digit {
+                b'0'..=b'8' => digit + 1,
+                b'9' => b'0',
+                _ => return None,
+            };
+            let mut typed = written.clone().into_bytes();
+            typed[at] = other;
+            String::from_utf8(typed).ok()
+        })
+        .find(|typed| Address::parse_checksummed(typed, None).is_err())
+        .expect("an address with a digit whose change breaks its checksum")
 }
 
 pub(crate) struct ReverseWorld {
@@ -762,6 +843,39 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         .clone();
     let stranger = SpendingKey::from_bytes(seed.bytes("stranger"));
     let stranger: SpendingKey = stranger.into_option().expect("a spending key");
+    let railgun_seed = seed.bytes("cli-elsewhere-railgun");
+    let railgun = zecswap_railgun::Keys::from_seed(&railgun_seed, 0).address();
+    let account = key(seed, "cli-elsewhere").address();
+    let stranger_address = FullViewingKey::from(&stranger).address_at(0u32, Scope::External);
+    let broken_railgun = {
+        let (head, last) = railgun.split_at(railgun.len() - 1);
+        format!("{head}{}", if last == "q" { "p" } else { "q" })
+    };
+    let elsewhere = Recipients {
+        mistyped_account: vec![
+            railgun.clone(),
+            mistyped_checksum(account),
+            chain.contract.to_string(),
+            crate::world::RAILGUN.to_string(),
+            vault_logic(&chain).to_string(),
+            chain.token.to_string(),
+            Address::ZERO.to_string(),
+        ],
+        mistyped_railgun: vec![account.to_string(), broken_railgun],
+        mistyped_zcash: vec![
+            <zcash_address::ZcashAddress as zcash_address::ToAddress>::from_transparent_p2pkh(
+                NetworkType::Test,
+                [7; 20],
+            )
+            .encode(),
+            lightwallet::unified(stranger_address, NetworkType::Main),
+            railgun.clone(),
+        ],
+        railgun,
+        railgun_seed,
+        account,
+        zcash: lightwallet::unified(stranger_address, network.network_type()),
+    };
     let nu7 = network
         .activation_height(NetworkUpgrade::Nu7)
         .map(u32::from)
@@ -828,6 +942,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         kept: Default::default(),
         pending: Default::default(),
         reversed: Default::default(),
+        given: Default::default(),
     });
     let depositing = plan.deposits.clone().map(|plan| {
         let contract = chain.deploy_deposits();
@@ -940,6 +1055,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         ),
         depositing,
         reversing,
+        elsewhere,
         scratch,
         start,
         born: Cell::new(false),
@@ -1199,6 +1315,7 @@ impl World {
         let mut swaps = Vec::new();
         let mut shielded = 0;
         let mut paid_account = 0;
+        let mut paid_elsewhere = 0;
         for id in &quotes {
             let saves = &by_quote[id];
             let branch = saves.first().map_or(0, |save| save.branch);
@@ -1208,6 +1325,57 @@ impl World {
                 swap_id.and_then(|swap_id| maker_swaps.iter().find(|swap| swap.id == swap_id));
             let joint = opened.and_then(|opened| self.seen.key(&opened.joint));
             let index = desk::index_of(last).unwrap_or(u32::MAX);
+            let first = saves.first().expect("a save");
+            if first.run.to != first.given {
+                fail(
+                    51,
+                    format!(
+                        "swap #{index} was saved paying {} where the person typed --to {}",
+                        self.whom(first.run.to.as_deref()),
+                        self.whom(first.given.as_deref())
+                    ),
+                );
+            }
+            if let Some(save) = saves
+                .iter()
+                .find(|save| save.given.is_some() && save.run.to != save.given)
+            {
+                fail(
+                    55,
+                    format!(
+                        "swap #{index} was saved paying {} under a typing that named {}",
+                        self.whom(save.run.to.as_deref()),
+                        self.whom(save.given.as_deref())
+                    ),
+                );
+            }
+            let payable = match self.plan.railgun {
+                true => self.elsewhere.railgun.clone(),
+                false => self.elsewhere.account.to_string(),
+            };
+            if let Some(save) = saves
+                .iter()
+                .find(|save| save.run.to.as_ref().is_some_and(|to| *to != payable))
+            {
+                fail(
+                    57,
+                    format!(
+                        "swap #{index} was saved paying {}, which the command must refuse",
+                        self.whom(save.run.to.as_deref())
+                    ),
+                );
+            }
+            if let Some(other) = saves.iter().find(|save| save.run.to != first.run.to) {
+                fail(
+                    52,
+                    format!(
+                        "swap #{index} went from paying {} to paying {}",
+                        self.whom(first.run.to.as_deref()),
+                        self.whom(other.run.to.as_deref())
+                    ),
+                );
+            }
+            let pays = first.run.to.as_deref();
             let received = joint.map_or(Vec::new(), |key| self.ledger.everything(key));
             let deposited = received.iter().filter(|note| note.mined <= tip).count();
             if deposited > 1 {
@@ -1292,25 +1460,39 @@ impl World {
                         .and_then(|opened| {
                             let amount = opened.opened.amount;
                             let net = if self.plan.railgun {
+                                let railgun: &[u8] = match pays {
+                                    None => &self.cli_seed.railgun[..],
+                                    Some(to) if to == self.elsewhere.railgun => {
+                                        &self.elsewhere.railgun_seed[..]
+                                    }
+                                    Some(_) => return None,
+                                };
                                 shielded_to(
                                     &self.chain,
                                     opened.id,
-                                    (&self.cli_seed.zcash, &self.cli_seed.railgun, branch),
+                                    (&self.cli_seed.zcash, railgun, branch),
                                     index,
                                     amount,
                                 )?
                             } else {
+                                let to = match pays {
+                                    None => self.user_key.address(),
+                                    Some(to) if to == self.elsewhere.account.to_string() => {
+                                        self.elsewhere.account
+                                    }
+                                    Some(_) => return None,
+                                };
                                 self.chain
-                                    .paid_to_account(opened.id, self.user_key.address(), amount)
+                                    .paid_to_account(opened.id, to, amount)
                                     .then_some(amount)?
                             };
                             Some((amount, net))
                         });
                     if let Some((amount, net)) = proceeds {
-                        if self.plan.railgun {
-                            shielded += net;
-                        } else {
-                            paid_account += net;
+                        match (self.plan.railgun, pays) {
+                            (true, _) => shielded += net,
+                            (false, None) => paid_account += net,
+                            (false, Some(_)) => paid_elsewhere += net,
                         }
                         Finish::Paid(amount)
                     } else {
@@ -1390,6 +1572,15 @@ impl World {
                 fail(
                     13,
                     format!("the user's account holds {held} of the {paid_account} claimed"),
+                );
+            }
+            let given = self.chain.token_balance(self.elsewhere.account);
+            if given != paid_elsewhere {
+                fail(
+                    67,
+                    format!(
+                        "the account the person gave holds {given} of the {paid_elsewhere} claimed to it"
+                    ),
                 );
             }
         }
@@ -1576,6 +1767,19 @@ impl World {
         }
     }
 
+    fn whom(&self, to: Option<&str>) -> &'static str {
+        let given = [
+            self.elsewhere.railgun.clone(),
+            self.elsewhere.account.to_string(),
+            self.elsewhere.zcash.clone(),
+        ];
+        match to {
+            None => "this wallet",
+            Some(to) if given.iter().any(|given| given == to) => "the address the person gave",
+            Some(_) => "an address the person mistyped",
+        }
+    }
+
     fn reverse_checks(
         &self,
         reversing: &ReverseWorld,
@@ -1583,12 +1787,66 @@ impl World {
         settled: bool,
         fail: &mut impl FnMut(u8, String),
     ) -> Reversal {
-        let Some(last) = saves.last() else {
+        let (Some(first), Some(last)) = (saves.first(), saves.last()) else {
             return Reversal::Abandoned;
         };
         let swap = &last.reverse.swap;
         let (id, index) = (swap.swap_id, swap.index);
         let branch = saves.first().map_or(0, |save| save.branch);
+        if first.reverse.to != first.given {
+            fail(
+                53,
+                format!(
+                    "reverse swap #{index} was saved sending its ZEC to {} where the person typed --to {}",
+                    self.whom(first.reverse.to.as_deref()),
+                    self.whom(first.given.as_deref())
+                ),
+            );
+        }
+        if let Some(save) = saves
+            .iter()
+            .find(|save| save.given.is_some() && save.reverse.to != save.given)
+        {
+            fail(
+                56,
+                format!(
+                    "reverse swap #{index} was saved sending its ZEC to {} under a typing that named {}",
+                    self.whom(save.reverse.to.as_deref()),
+                    self.whom(save.given.as_deref())
+                ),
+            );
+        }
+        if let Some(save) = saves.iter().find(|save| {
+            save.reverse
+                .to
+                .as_ref()
+                .is_some_and(|to| *to != self.elsewhere.zcash)
+        }) {
+            fail(
+                58,
+                format!(
+                    "reverse swap #{index} was saved sending its ZEC to {}, which the command must refuse",
+                    self.whom(save.reverse.to.as_deref())
+                ),
+            );
+        }
+        if let Some(other) = saves
+            .iter()
+            .find(|save| save.reverse.to != first.reverse.to)
+        {
+            fail(
+                54,
+                format!(
+                    "reverse swap #{index} went from sending its ZEC to {} to sending it to {}",
+                    self.whom(first.reverse.to.as_deref()),
+                    self.whom(other.reverse.to.as_deref())
+                ),
+            );
+        }
+        let home = match first.reverse.to.as_deref() {
+            Some(to) if to == self.elsewhere.zcash => STRANGER,
+            _ => OWN,
+        };
         let (t0, t1) = (swap.quote.ready_deadline, swap.quote.refund_after);
         let open_at = |block: u64| self.chain.recorded_at(id, block).stage == 1;
         let deadlines = || {
@@ -1704,7 +1962,7 @@ impl World {
                 if fact.mined.is_none() || spent == 0 {
                     continue;
                 }
-                let paid = self.ledger.paid_by(fact.ordinal, OWN);
+                let paid = self.ledger.paid_by(fact.ordinal, home);
                 let paid: u64 = paid.iter().map(|(_, value)| value).sum();
                 swept = (swept.0 + paid, swept.1 || paid + fact.fee != spent);
             }

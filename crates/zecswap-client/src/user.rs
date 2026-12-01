@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 use alloy_primitives::{Address, B256};
@@ -15,7 +16,7 @@ use zecswap_core::{
     Domain, JointAccount, NetworkType, Payout, SpendKey, SwapContext, Terms, UserSwapKeys,
     derive_user_keys, orchard_only,
 };
-use zecswap_railgun::{Keys as RailgunKeys, ShieldNote};
+use zecswap_railgun::{Keys as RailgunKeys, Receiver, ShieldNote};
 use zeroize::Zeroizing;
 
 use crate::api::{MakerApi, RelayerApi, refused};
@@ -67,6 +68,47 @@ pub enum Route {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayTo {
+    Account(Address),
+    Railgun(Receiver),
+}
+
+impl PayTo {
+    pub fn parse(text: &str, chain_id: u64) -> Result<Self> {
+        let text = text.trim();
+        if text
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0zk"))
+        {
+            return Ok(PayTo::Railgun(Receiver::from_address(text, chain_id)?));
+        }
+        let digits = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))
+            .unwrap_or(text);
+        let mixed = digits.bytes().any(|b| b.is_ascii_lowercase())
+            && digits.bytes().any(|b| b.is_ascii_uppercase());
+        let address = match mixed {
+            true => Address::parse_checksummed(format!("0x{digits}"), None)
+                .context("the address's capitals are not its checksum: check it for a typo")?,
+            false => digits
+                .parse()
+                .context("neither an 0x account nor a 0zk Railgun address")?,
+        };
+        Ok(PayTo::Account(address))
+    }
+}
+
+impl fmt::Display for PayTo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PayTo::Account(address) => write!(f, "{address}"),
+            PayTo::Railgun(receiver) => f.write_str(&receiver.address()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Paid {
     pub amount: u128,
     pub tx: Option<B256>,
@@ -80,6 +122,7 @@ pub struct User {
     token: Address,
     route: Route,
     railgun: RailgunKeys,
+    pay_to: Option<PayTo>,
     min_time_to_t0: u64,
     max_open_fee: u64,
     key_branch: u32,
@@ -104,6 +147,7 @@ impl User {
             maker,
             token,
             route,
+            pay_to: None,
             min_time_to_t0: MIN_TIME_TO_T0,
             max_open_fee: 0,
             key_branch: 0,
@@ -118,6 +162,24 @@ impl User {
     pub fn with_max_open_fee(mut self, zatoshis: u64) -> Self {
         self.max_open_fee = zatoshis;
         self
+    }
+
+    pub fn paying(mut self, to: PayTo) -> Result<Self> {
+        match (&self.route, to) {
+            (Route::Account, PayTo::Account(_)) | (Route::Railgun { .. }, PayTo::Railgun(_)) => {}
+            (Route::Account, PayTo::Railgun(_)) => {
+                bail!("a payout into another Railgun wallet goes through a relayer")
+            }
+            (Route::Railgun { .. }, PayTo::Account(_)) => {
+                bail!("a payout to an account is sent by an account, not through a relayer")
+            }
+        }
+        self.pay_to = Some(to);
+        Ok(self)
+    }
+
+    pub fn pays_to(&self) -> Option<PayTo> {
+        self.pay_to
     }
 
     pub fn with_min_time_to_t0(mut self, seconds: u64) -> Self {
@@ -143,6 +205,20 @@ impl User {
         let chain_id = self.settlement.chain_id().await?;
         let railgun = self.settlement.railgun().await?;
         self.network.check(chain_id, railgun, self.token)?;
+        if let Some(PayTo::Account(to)) = self.pay_to {
+            let vault_logic = self.settlement.vault_logic().await?;
+            ensure!(
+                ![
+                    Address::ZERO,
+                    self.settlement.contract(),
+                    self.token,
+                    railgun,
+                    vault_logic
+                ]
+                .contains(&to),
+                "the contract never pays {to}: it is the zero address, or ZecSwap's, the token's, Railgun's or the payout vaults' own contract"
+            );
+        }
         ensure!(quote.chain_id == chain_id, "the quote is for another chain");
         ensure!(
             quote.contract == self.settlement.contract() && quote.token == self.token,
@@ -273,6 +349,13 @@ impl User {
 
     async fn claim_to_account(&self, swap: &UserSwap) -> Result<Paid> {
         let chain = self.state(swap).await?;
+        let to = match self.pay_to {
+            None => chain.user,
+            Some(PayTo::Account(to)) => to,
+            Some(PayTo::Railgun(_)) => {
+                bail!("a payout into a Railgun wallet goes through a relayer")
+            }
+        };
         match chain.stage {
             Stage::Refunded => bail!("the maker refunded the swap"),
             Stage::Claimed if chain.paid_out => {
@@ -292,7 +375,7 @@ impl User {
         }
         let tx = self
             .settlement
-            .payout_to(swap.swap_id, &self.terms(swap)?, chain.user, 0, &[])
+            .payout_to(swap.swap_id, &self.terms(swap)?, to, 0, &[])
             .await?;
         self.deep(swap, "account payout", |chain| chain.paid_out)
             .await?;
@@ -323,7 +406,7 @@ impl User {
             terms.fee
         );
         let keys = self.keys(swap.index)?;
-        let note = self.railgun.note(&keys.note_entropy)?;
+        let note = self.note(&keys)?;
         let digest = self
             .domain(swap)
             .payout(&swap.swap_id.0, &terms.relayer.into(), terms.fee);
@@ -421,7 +504,17 @@ impl User {
     }
 
     pub fn payout_note(&self, index: u32) -> Result<ShieldNote> {
-        Ok(self.railgun.note(&self.keys(index)?.note_entropy)?)
+        self.note(&self.keys(index)?)
+    }
+
+    fn note(&self, keys: &UserSwapKeys) -> Result<ShieldNote> {
+        Ok(match self.pay_to {
+            None => self.railgun.note(&keys.note_entropy)?,
+            Some(PayTo::Railgun(receiver)) => receiver.note(&keys.note_entropy)?,
+            Some(PayTo::Account(_)) => {
+                bail!("an account is paid by its own transaction, not a note")
+            }
+        })
     }
 
     fn payout(&self, keys: &UserSwapKeys) -> Result<Payout> {
@@ -436,7 +529,7 @@ impl User {
             },
             Route::Railgun { .. } => Payout {
                 user: keys.auth.address(),
-                note: Some(self.railgun.note(&keys.note_entropy)?.commitment()),
+                note: Some(self.note(keys)?.commitment()),
             },
         })
     }

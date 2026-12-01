@@ -142,6 +142,8 @@ cargo run -p zecswap-cli -- --data-dir .testnet/user status
 cargo run -p zecswap-cli -- --data-dir .testnet/user swap --quote     # ZEC for USDC: the terms, nothing paid
 cargo run -p zecswap-cli -- --data-dir .testnet/user swap --relayer …  # runs or resumes one; --status explains it
 cargo run -p zecswap-cli -- --data-dir .testnet/user reverse --relayer …   # USDC for ZEC; --refund asks for the USDC back
+cargo run -p zecswap-cli -- --data-dir .testnet/user swap --relayer … --to 0zk1…   # the USDC to someone else's Railgun wallet
+cargo run -p zecswap-cli -- --data-dir .testnet/user reverse --relayer … --to utest1…  # the ZEC to someone else's address
 cargo run -p zecswap-cli -- --data-dir .testnet/user deposit --wait   # an ethereum: link and QR, then shields what arrives
 ```
 

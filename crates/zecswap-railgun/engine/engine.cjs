@@ -6,7 +6,7 @@ const load = (module) => require(path.join(dist, module));
 
 const { deriveNodes, WalletNode } = load('key-derivation/wallet-node');
 const { getMasterKeyFromSeed } = load('key-derivation/bip32');
-const { encodeAddress } = load('key-derivation/bech32');
+const { encodeAddress, decodeAddress } = load('key-derivation/bech32');
 const { Babyjubjub } = load('key-derivation/babyjubjub');
 const { getSharedSymmetricKey, getPublicViewingKey, getNoteBlindingKeys } = load('utils/keys-utils');
 const { initPoseidonPromise } = load('utils/poseidon');
@@ -125,6 +125,8 @@ async function decryptRandom(viewingPrivateKey, encryptedBundle, shieldKey) {
 
 module.exports = {
   wallet,
+  encodeAddress,
+  decodeAddress,
   shareableViewingKey,
   transactOutput,
   receiveOutput,
