@@ -11,7 +11,9 @@ use alloy::rpc::types::TransactionRequest;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol_types::SolCall;
 use tokio::task::spawn_local;
-use zecswap_api::relayer::{Claim, Payout, Sent, Terms as RelayerTerms};
+use zecswap_api::relayer::{
+    Claim, ClaimTo, Payout, PayoutTo, PayoutToTerms, Sent, Terms as RelayerTerms,
+};
 use zecswap_api::reverse::{Authorization, Funding, Refund};
 use zecswap_api::service::ErrorCode;
 use zecswap_chain::Error;
@@ -35,6 +37,35 @@ const LANDING_POLLS: u32 = 15;
 pub enum Service {
     Honest,
     SkipsPayouts,
+    PaysNoAccount,
+}
+
+enum Paying {
+    Note(Payout),
+    To(PayoutTo),
+}
+
+impl Paying {
+    fn swap_id(&self) -> B256 {
+        match self {
+            Paying::Note(payout) => payout.swap_id,
+            Paying::To(payout) => payout.swap_id,
+        }
+    }
+
+    fn terms(&self) -> &zecswap_api::Terms {
+        match self {
+            Paying::Note(payout) => &payout.terms,
+            Paying::To(payout) => &payout.terms,
+        }
+    }
+
+    fn fee(&self) -> u128 {
+        match self {
+            Paying::Note(payout) => payout.fee,
+            Paying::To(payout) => payout.fee,
+        }
+    }
 }
 
 pub struct Relayer {
@@ -75,6 +106,10 @@ impl Relayer {
             reverse_funding: None,
             railgun_sends: None,
             deposits: None,
+            payout_to: (self.service != Service::PaysNoAccount).then_some(PayoutToTerms {
+                fee: FEE,
+                fee_expires_at: None,
+            }),
         })
     }
 
@@ -99,59 +134,104 @@ impl Relayer {
 
     async fn pay(
         &self,
-        payout: &Payout,
+        payout: &Paying,
         terms: &Terms,
         refund: bool,
     ) -> Result<Option<B256>, Answer> {
-        if payout.fee != FEE {
+        if payout.fee() != FEE {
             return Err(Answer::refuse(400, ErrorCode::Rejected, "another fee"));
         }
-        let (stage, paid_out) = self.stage(payout.swap_id, terms).await?;
+        if let (Paying::To(_), Service::PaysNoAccount) = (payout, self.service) {
+            return Err(Answer::refuse(
+                400,
+                ErrorCode::Rejected,
+                "no payouts to an address",
+            ));
+        }
+        let id = payout.swap_id();
+        let (stage, paid_out) = self.stage(id, terms).await?;
         if paid_out {
             return Ok(None);
         }
-        let (id, note) = (payout.swap_id, ShieldNote::from(&payout.note));
-        let (fee, signature) = (payout.fee, &payout.signature.0);
-        let sent = match (refund, stage) {
-            (false, Stage::Claimed) => {
+        let sent = match (refund, stage, payout) {
+            (false, Stage::Claimed, Paying::Note(payout)) => {
+                let note = ShieldNote::from(&payout.note);
+                let signature = &payout.signature.0;
                 self.settlement
-                    .payout(id, terms, &note, fee, signature)
+                    .payout(id, terms, &note, payout.fee, signature)
                     .await
             }
-            (true, Stage::Refunded) => {
+            (false, Stage::Claimed, Paying::To(payout)) => {
+                let signature = &payout.signature.0;
                 self.settlement
-                    .refund_payout(id, terms, &note, fee, signature)
+                    .payout_to(id, terms, payout.to, payout.fee, signature)
                     .await
             }
-            (false, _) => return Err(Answer::refuse(409, ErrorCode::Conflict, "not claimed")),
-            (true, _) => return Err(Answer::refuse(409, ErrorCode::Conflict, "not refunded")),
+            (true, Stage::Refunded, Paying::Note(payout)) => {
+                let note = ShieldNote::from(&payout.note);
+                let signature = &payout.signature.0;
+                self.settlement
+                    .refund_payout(id, terms, &note, payout.fee, signature)
+                    .await
+            }
+            (true, _, Paying::To(_)) => {
+                return Err(Answer::refuse(
+                    400,
+                    ErrorCode::Rejected,
+                    "a refund pays its note",
+                ));
+            }
+            (false, _, _) => return Err(Answer::refuse(409, ErrorCode::Conflict, "not claimed")),
+            (true, _, _) => return Err(Answer::refuse(409, ErrorCode::Conflict, "not refunded")),
         };
         sent.map(Some).map_err(Self::failed)
     }
 
     async fn claim(&self, asked: &Asked) -> Result<Answer, Answer> {
-        let claim: Claim = asked.json()?;
-        let terms = Terms::from(&claim.terms);
-        let secret = SecretShare::from_be_bytes(&claim.secret.0)
+        let (id, terms, secret, payout) = match asked.json::<ClaimTo>() {
+            Ok(_) if self.service == Service::PaysNoAccount => {
+                return Err(Answer::refuse(
+                    400,
+                    ErrorCode::Rejected,
+                    "no payouts to an address",
+                ));
+            }
+            Ok(claim) => (
+                claim.swap_id,
+                claim.terms,
+                claim.secret,
+                Paying::To(claim.payout),
+            ),
+            Err(_) => {
+                let claim: Claim = asked.json()?;
+                let payout = Paying::Note(claim.payout);
+                (claim.swap_id, claim.terms, claim.secret, payout)
+            }
+        };
+        let terms = Terms::from(&terms);
+        let secret = SecretShare::from_be_bytes(&secret.0)
             .map_err(|e| Answer::refuse(400, ErrorCode::InvalidRequest, e.to_string()))?;
-        let (stage, _) = self.stage(claim.swap_id, &terms).await?;
+        let (stage, _) = self.stage(id, &terms).await?;
         let mut transactions = Vec::new();
         if matches!(stage, Stage::Open | Stage::Ready) {
-            let sent = self.settlement.claim(claim.swap_id, &terms, &secret).await;
+            let sent = self.settlement.claim(id, &terms, &secret).await;
             transactions.push(sent.map_err(Self::failed)?);
         }
         if self.service == Service::SkipsPayouts {
             return Ok(Answer::ok(&Sent { transactions }));
         }
-        if let Ok(Some(paid)) = self.pay(&claim.payout, &terms, false).await {
+        if let Ok(Some(paid)) = self.pay(&payout, &terms, false).await {
             transactions.push(paid);
         }
         Ok(Answer::ok(&Sent { transactions }))
     }
 
     async fn payout(&self, asked: &Asked, refund: bool) -> Result<Answer, Answer> {
-        let payout: Payout = asked.json()?;
-        let terms = Terms::from(&payout.terms);
+        let payout = match asked.json::<PayoutTo>() {
+            Ok(payout) => Paying::To(payout),
+            Err(_) => Paying::Note(asked.json()?),
+        };
+        let terms = Terms::from(payout.terms());
         let transactions = self
             .pay(&payout, &terms, refund)
             .await?
@@ -505,7 +585,10 @@ impl ReverseRelayer {
             }
         }
         if self.service != ReverseService::SkipsPayouts
-            && let Ok(Some(paid)) = self.relayer.pay(&refund.payout, &terms, true).await
+            && let Ok(Some(paid)) = self
+                .relayer
+                .pay(&Paying::Note(refund.payout.clone()), &terms, true)
+                .await
         {
             transactions.push(paid);
         }

@@ -39,7 +39,8 @@ pub struct Plan {
     pub service: Service,
     pub fee: Fee,
     pub max_open_fee: u64,
-    pub railgun: bool,
+    pub relayer: bool,
+    pub to_account: bool,
     pub private: bool,
     pub multicall: bool,
     pub crashes: Vec<(u64, u64)>,
@@ -61,7 +62,8 @@ impl Plan {
             service: Service::Honest,
             fee: Fee::None,
             max_open_fee: 0,
-            railgun: true,
+            relayer: true,
+            to_account: false,
             private: false,
             multicall: true,
             crashes: Vec::new(),
@@ -76,6 +78,7 @@ impl Plan {
 
     pub fn from_seed(seed: Seed) -> Self {
         let roll = |what: &str, bound: u64| seed.below(what, 0, bound);
+        let relayer = roll("route", 4) != 0;
         let calm = roll("sky", 100) < 25;
         let up_to = |what: &str, most: u64| if calm { 0 } else { roll(what, most + 1) };
         let line = |who: &str| Line {
@@ -146,7 +149,8 @@ impl Plan {
             },
             fee,
             max_open_fee,
-            railgun: roll("route", 4) != 0,
+            relayer,
+            to_account: relayer && roll("payee", 4) == 0,
             private: roll("private", 2) == 0,
             multicall: roll("multicall", 2) == 0,
             crashes,
@@ -166,6 +170,9 @@ impl Plan {
             zcash_loss: up_to("zcash-loss", 100),
             units: 1 + roll("units", 2) as u32,
         };
+        if plan.to_account && roll("pays-no-account", 4) == 0 {
+            plan.service = Service::PaysNoAccount;
+        }
         let focus = roll("focus", 10);
         if focus < 2 {
             plan.private = false;
@@ -413,8 +420,11 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
             Arc::new(RelayerDoor(relayer)),
             log,
         ),
-        way: match plan.railgun {
-            true => Way::Railgun { max_fee: 2 * FEE },
+        way: match plan.relayer {
+            true => Way::Relayer {
+                max_fee: 2 * FEE,
+                to: plan.to_account.then(|| key(seed, "payee").address()),
+            },
             false => Way::Account {
                 key: user_key,
                 private: plan.private,
@@ -578,6 +588,9 @@ impl World {
         let deposit = saved.deposit.filter(|id| self.zcash.confirmations(*id) > 0);
         let settled = self.plan.clears + SETTLE.as_secs() + LATE_WINDOW < HORIZON;
 
+        if saved.deposit.is_some() && self.plan.service == Service::PaysNoAccount {
+            fail("the wallet deposited for a swap its relayer would never claim".into());
+        }
         if saved.deposit.is_some() && self.plan.mood.cheats_on_terms() {
             fail(format!(
                 "the wallet deposited though its maker was {:?}",
@@ -670,7 +683,9 @@ impl World {
             }
         }
         if self.plan.calm() {
+            let refused = self.plan.service == Service::PaysNoAccount;
             let fine = match (self.plan.mood, self.plan.fee, &saved.ended) {
+                (_, _, ended) if refused => ended.is_none() && saved.deposit.is_none(),
                 (_, Fee::Transparent(_), None) => true,
                 (_, Fee::Asked(fee), None) if fee > self.plan.max_open_fee => true,
                 (_, Fee::Transparent(_), _) => false,
@@ -716,17 +731,20 @@ impl World {
                 saved.ended
             ));
         }
-        if !self.plan.railgun {
-            let recipient = key(self.seed, "user").address();
+        if !self.plan.relayer || self.plan.to_account {
+            let (recipient, fee) = match self.plan.to_account {
+                true => (key(self.seed, "payee").address(), FEE),
+                false => (key(self.seed, "user").address(), 0),
+            };
             let held = self.chain.token_balance(recipient);
-            if !paid_out || !self.chain.paid_to_account(id, recipient, amount) {
+            if !paid_out || !self.chain.paid_to_account(id, recipient, amount, fee) {
                 fail(format!(
-                    "no token transfer for the {amount} claimed by {recipient}"
+                    "no token transfer for the {amount} claimed by {recipient}, less a fee of {fee}"
                 ));
             }
-            if held != amount {
+            if held != amount - fee {
                 fail(format!(
-                    "the user's account holds {held} of the {amount} claimed"
+                    "the account paid holds {held} of the {amount} claimed, less a fee of {fee}"
                 ));
             }
             return;

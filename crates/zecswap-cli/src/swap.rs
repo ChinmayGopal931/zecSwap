@@ -40,7 +40,7 @@ pub struct SwapArgs {
 
 pub enum Payee {
     Account(PrivateKeySigner),
-    Railgun { relayer: String, max_fee: u128 },
+    Relayer { relayer: String, max_fee: u128 },
 }
 
 pub enum Mode {
@@ -289,9 +289,9 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
     } = args.settings;
     let (settlement, route) = match args.payee {
         Payee::Account(key) => (Settlement::connect(&rpc, contract, key)?, Route::Account),
-        Payee::Railgun { relayer, max_fee } => (
+        Payee::Relayer { relayer, max_fee } => (
             Settlement::read_only(&rpc, contract)?,
-            Route::Railgun {
+            Route::Relayer {
                 relayer: RelayerApi::new(relayer)?,
                 max_fee,
             },

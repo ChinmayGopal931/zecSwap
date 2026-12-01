@@ -141,10 +141,10 @@ impl Told for Report<Plan, End> {
             "seed {}: {:?} {} {} fee {:?} -> {:?} stage {:?} | {} | {}",
             self.seed,
             self.plan.mood,
-            if self.plan.railgun {
-                "railgun"
-            } else {
-                "account"
+            match (self.plan.relayer, self.plan.to_account) {
+                (true, false) => "railgun",
+                (true, true) => "relayed",
+                (false, _) => "account",
             },
             if self.plan.private {
                 "private"

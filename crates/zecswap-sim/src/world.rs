@@ -273,7 +273,13 @@ impl Chain {
         self.token_balance_at(owner, self.node.head().0)
     }
 
-    pub(crate) fn paid_to_account(&self, id: B256, recipient: Address, amount: u128) -> bool {
+    pub(crate) fn paid_to_account(
+        &self,
+        id: B256,
+        recipient: Address,
+        amount: u128,
+        fee: u128,
+    ) -> bool {
         let logs = self.node.logs();
         let mut payouts = logs
             .iter()
@@ -285,17 +291,22 @@ impl Chain {
         let Some((tx, paid)) = payouts.next() else {
             return false;
         };
-        if payouts.next().is_some() || paid.to != recipient || !paid.fee.is_zero() {
+        if payouts.next().is_some() || paid.to != recipient || paid.fee != U256::from(fee) {
             return false;
         }
-        let mut transfers = logs
+        let transfers: Vec<_> = logs
             .iter()
             .filter(|l| l.tx == tx && l.log.address == self.token)
             .filter_map(|l| IErc20::Transfer::decode_log(&l.log).ok())
-            .filter(|transfer| transfer.from == self.contract);
-        transfers.next().is_some_and(|transfer| {
-            transfer.to == recipient && transfer.value == U256::from(amount)
-        }) && transfers.next().is_none()
+            .filter(|transfer| transfer.from == self.contract)
+            .map(|transfer| (transfer.to, transfer.value))
+            .collect();
+        let owed: Vec<_> = [(recipient, amount - fee), (paid.relayer, fee)]
+            .into_iter()
+            .filter(|(_, value)| *value > 0)
+            .map(|(to, value)| (to, U256::from(value)))
+            .collect();
+        transfers == owed
     }
 
     pub fn token_balance_at(&self, owner: Address, block: u64) -> u128 {

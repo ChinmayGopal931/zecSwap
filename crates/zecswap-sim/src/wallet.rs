@@ -1,13 +1,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use alloy::primitives::Address;
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::Result;
 use zecswap_api::Network;
 use zecswap_chain::evm::judge::READY_DEPTH;
 use zecswap_chain::evm::{Settlement, Stage, wall_now};
 use zecswap_client::{
-    FeeNotHonoured, MakerApi, Quoted, RelayerApi, Route, ServiceError, User, UserSwap, Wire,
+    FeeNotHonoured, MakerApi, PayTo, Quoted, RelayerApi, Route, ServiceError, User, UserSwap, Wire,
 };
 use zecswap_core::NetworkType;
 
@@ -52,8 +53,9 @@ pub enum Way {
         key: PrivateKeySigner,
         private: bool,
     },
-    Railgun {
+    Relayer {
         max_fee: u128,
+        to: Option<Address>,
     },
 }
 
@@ -108,15 +110,15 @@ impl Wallet {
                 }
                 (settlement, Route::Account)
             }
-            Way::Railgun { max_fee } => (
+            Way::Relayer { max_fee, .. } => (
                 Settlement::over(node.rpc(&name), self.chain.contract, None),
-                Route::Railgun {
+                Route::Relayer {
                     relayer: RelayerApi::over("http://relayer.sim", self.relayer.clone()),
                     max_fee: *max_fee,
                 },
             ),
         };
-        User::new(
+        let user = User::new(
             &self.user_seed,
             &self.user_seed,
             Network::Testnet,
@@ -125,7 +127,13 @@ impl Wallet {
             self.chain.token,
             route,
         )
-        .with_max_open_fee(self.max_open_fee)
+        .with_max_open_fee(self.max_open_fee);
+        match self.way {
+            Way::Relayer { to: Some(to), .. } => user
+                .paying(PayTo::Account(to))
+                .expect("a relayer pays an account"),
+            _ => user,
+        }
     }
 
     pub async fn live(self: Arc<Self>) {
@@ -279,7 +287,7 @@ impl Wallet {
                 Way::Account { key, .. } => {
                     self.chain.token_balance_at(key.address(), below) < paid.amount
                 }
-                Way::Railgun { .. } => !self.chain.recorded_at(swap.swap_id, below).paid_out,
+                Way::Relayer { .. } => !self.chain.recorded_at(swap.swap_id, below).paid_out,
             };
         self.save(|saved| saved.paid_shallow = shallow);
         self.end(End::Paid(paid.amount));

@@ -26,6 +26,17 @@ pub struct Terms {
     pub railgun_sends: Option<RailgunSendTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deposits: Option<DepositTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout_to: Option<PayoutToTerms>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayoutToTerms {
+    #[serde(with = "decimal")]
+    pub fee: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,6 +104,26 @@ pub struct Claim {
     pub terms: crate::Terms,
     pub secret: B256,
     pub payout: Payout,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimTo {
+    pub swap_id: B256,
+    pub terms: crate::Terms,
+    pub secret: B256,
+    pub payout: PayoutTo,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PayoutTo {
+    pub swap_id: B256,
+    pub terms: crate::Terms,
+    pub to: Address,
+    #[serde(with = "decimal")]
+    pub fee: u128,
+    pub signature: FixedBytes<65>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

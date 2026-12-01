@@ -861,7 +861,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
             chain.token.to_string(),
             Address::ZERO.to_string(),
         ],
-        mistyped_railgun: vec![account.to_string(), broken_railgun],
+        mistyped_railgun: vec![chain.contract.to_string(), broken_railgun],
         mistyped_zcash: vec![
             <zcash_address::ZcashAddress as zcash_address::ToAddress>::from_transparent_p2pkh(
                 NetworkType::Test,
@@ -1483,7 +1483,7 @@ impl World {
                                     Some(_) => return None,
                                 };
                                 self.chain
-                                    .paid_to_account(opened.id, to, amount)
+                                    .paid_to_account(opened.id, to, amount, 0)
                                     .then_some(amount)?
                             };
                             Some((amount, net))

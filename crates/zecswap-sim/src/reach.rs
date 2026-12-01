@@ -114,12 +114,18 @@ const FORWARD: &[Situation<Forward>] = &[
     ("open fee: payable outside Orchard", |r| {
         matches!(r.plan.fee, Fee::Transparent(_))
     }),
-    ("route: Railgun", |r| r.plan.railgun),
-    ("route: an account", |r| !r.plan.railgun),
+    ("route: Railgun", |r| r.plan.relayer && !r.plan.to_account),
+    ("route: an account", |r| !r.plan.relayer),
+    ("route: an account, through the relayer", |r| {
+        r.plan.to_account
+    }),
     ("reveals sent privately", |r| r.plan.private),
     ("reveals sent publicly", |r| !r.plan.private),
     ("relayer skips payouts", |r| {
         r.plan.service == Service::SkipsPayouts
+    }),
+    ("relayer pays out to no account", |r| {
+        r.plan.service == Service::PaysNoAccount
     }),
     ("with Multicall3", |r| r.plan.multicall),
     ("without Multicall3", |r| !r.plan.multicall),

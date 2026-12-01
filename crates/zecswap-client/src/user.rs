@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
-use zecswap_api::relayer::{self, Claim, Sent};
+use zecswap_api::relayer::{self, Claim, ClaimTo, PayoutTo, Sent};
 use zecswap_api::{Acceptance, Network, OpenFee, Quote};
 use zecswap_chain::evm::judge::{self, Go, READY_DEPTH, Refusal};
 use zecswap_chain::evm::{
@@ -64,7 +64,34 @@ pub struct UserSwap {
 
 pub enum Route {
     Account,
-    Railgun { relayer: RelayerApi, max_fee: u128 },
+    Relayer { relayer: RelayerApi, max_fee: u128 },
+}
+
+enum Relayed {
+    Railgun {
+        claim: Box<Claim>,
+        payout: Box<relayer::Payout>,
+    },
+    To {
+        claim: Box<ClaimTo>,
+        payout: Box<PayoutTo>,
+    },
+}
+
+impl Relayed {
+    async fn claim(&self, relayer: &RelayerApi, ticket: Option<&str>) -> Result<Sent> {
+        match self {
+            Relayed::Railgun { claim, .. } => relayer.claim(claim, ticket).await,
+            Relayed::To { claim, .. } => relayer.claim_to(claim, ticket).await,
+        }
+    }
+
+    async fn payout(&self, relayer: &RelayerApi, ticket: Option<&str>) -> Result<Sent> {
+        match self {
+            Relayed::Railgun { payout, .. } => relayer.payout(payout, ticket).await,
+            Relayed::To { payout, .. } => relayer.payout_to(payout, ticket).await,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,14 +192,8 @@ impl User {
     }
 
     pub fn paying(mut self, to: PayTo) -> Result<Self> {
-        match (&self.route, to) {
-            (Route::Account, PayTo::Account(_)) | (Route::Railgun { .. }, PayTo::Railgun(_)) => {}
-            (Route::Account, PayTo::Railgun(_)) => {
-                bail!("a payout into another Railgun wallet goes through a relayer")
-            }
-            (Route::Railgun { .. }, PayTo::Account(_)) => {
-                bail!("a payout to an account is sent by an account, not through a relayer")
-            }
+        if let (Route::Account, PayTo::Railgun(_)) = (&self.route, to) {
+            bail!("a payout into another Railgun wallet goes through a relayer");
         }
         self.pay_to = Some(to);
         Ok(self)
@@ -218,6 +239,12 @@ impl User {
                 .contains(&to),
                 "the contract never pays {to}: it is the zero address, or ZecSwap's, the token's, Railgun's or the payout vaults' own contract"
             );
+            if let Route::Relayer { relayer, .. } = &self.route {
+                ensure!(
+                    relayer.terms().await?.payout_to.is_some(),
+                    "the relayer pays out to no address, so it could never claim this swap"
+                );
+            }
         }
         ensure!(quote.chain_id == chain_id, "the quote is for another chain");
         ensure!(
@@ -326,8 +353,8 @@ impl User {
     pub async fn claim(&self, swap: &UserSwap) -> Result<Paid> {
         match &self.route {
             Route::Account => self.claim_to_account(swap).await,
-            Route::Railgun { relayer, max_fee } => {
-                self.claim_into_railgun(swap, relayer, *max_fee).await
+            Route::Relayer { relayer, max_fee } => {
+                self.claim_through(swap, relayer, *max_fee).await
             }
         }
     }
@@ -385,7 +412,7 @@ impl User {
         })
     }
 
-    async fn claim_into_railgun(
+    async fn claim_through(
         &self,
         swap: &UserSwap,
         relayer: &RelayerApi,
@@ -400,24 +427,23 @@ impl User {
                 && terms.fits_windows((windows.min, windows.late)),
             "the relayer serves another deployment"
         );
+        let to = match self.pay_to {
+            Some(PayTo::Account(to)) => Some(to),
+            Some(PayTo::Railgun(_)) | None => None,
+        };
+        let fee = match (to, &terms.payout_to) {
+            (None, _) => terms.fee,
+            (Some(_), Some(offered)) => offered.fee,
+            (Some(_), None) => {
+                bail!("the relayer pays out to no address now; the share stays secret")
+            }
+        };
         ensure!(
-            terms.fee <= max_fee && terms.fee < chain.amount,
-            "the relayer asks a fee of {}",
-            terms.fee
+            fee <= max_fee && fee < chain.amount,
+            "the relayer asks a fee of {fee}"
         );
         let keys = self.keys(swap.index)?;
-        let note = self.note(&keys)?;
-        let digest = self
-            .domain(swap)
-            .payout(&swap.swap_id.0, &terms.relayer.into(), terms.fee);
-        let swap_terms = zecswap_api::Terms::from(&self.terms(swap)?);
-        let payout = relayer::Payout {
-            swap_id: swap.swap_id,
-            terms: swap_terms.clone(),
-            note: (&note).into(),
-            fee: terms.fee,
-            signature: keys.auth.sign(&digest).into(),
-        };
+        let relayed = self.relayed_requests(swap, &keys, terms.relayer, fee, to)?;
 
         let ticket = swap.ticket.as_deref();
         let mut paid = None;
@@ -432,23 +458,17 @@ impl User {
             Stage::Claimed => {}
             Stage::Open | Stage::Ready => {
                 ensure!(
-                    self.settlement.railgun_accepts(chain.token).await?,
+                    to.is_some() || self.settlement.railgun_accepts(chain.token).await?,
                     "Railgun is not taking the payout now; the share stays secret"
                 );
                 let window = self.claim_window(swap).await?;
-                let claim = Claim {
-                    swap_id: swap.swap_id,
-                    terms: swap_terms,
-                    secret: keys.share.to_be_bytes().into(),
-                    payout: payout.clone(),
-                };
                 let claimed = |chain: &OnChainSwap| chain.stage == Stage::Claimed;
                 let until = match window {
                     Window::Until(end) => end.saturating_sub(CLAIM_MARGIN),
                     _ => u64::MAX,
                 };
                 let sent = self
-                    .relayed(swap, || relayer.claim(&claim, ticket), claimed, until)
+                    .relayed(swap, || relayed.claim(relayer, ticket), claimed, until)
                     .await?;
                 self.caught_up(swap, claimed).await?;
                 paid = sent
@@ -459,14 +479,69 @@ impl User {
         if paid.is_none() {
             let paid_out = |chain: &OnChainSwap| chain.paid_out;
             let sent = self
-                .relayed(swap, || relayer.payout(&payout, ticket), paid_out, u64::MAX)
+                .relayed(swap, || relayed.payout(relayer, ticket), paid_out, u64::MAX)
                 .await?;
             paid = sent.and_then(|sent| last(&sent));
         }
         self.deep(swap, "payout", |chain| chain.paid_out).await?;
         Ok(Paid {
-            amount: chain.amount - terms.fee,
+            amount: chain.amount - fee,
             tx: paid,
+        })
+    }
+
+    fn relayed_requests(
+        &self,
+        swap: &UserSwap,
+        keys: &UserSwapKeys,
+        relayer: Address,
+        fee: u128,
+        to: Option<Address>,
+    ) -> Result<Relayed> {
+        let terms = zecswap_api::Terms::from(&self.terms(swap)?);
+        let (swap_id, secret) = (swap.swap_id, keys.share.to_be_bytes().into());
+        let domain = self.domain(swap);
+        Ok(match to {
+            None => {
+                let digest = domain.payout(&swap_id.0, &relayer.into(), fee);
+                let payout = relayer::Payout {
+                    swap_id,
+                    terms: terms.clone(),
+                    note: (&self.note(keys)?).into(),
+                    fee,
+                    signature: keys.auth.sign(&digest).into(),
+                };
+                let claim = Claim {
+                    swap_id,
+                    terms,
+                    secret,
+                    payout: payout.clone(),
+                };
+                Relayed::Railgun {
+                    claim: Box::new(claim),
+                    payout: Box::new(payout),
+                }
+            }
+            Some(to) => {
+                let digest = domain.payout_to(&swap_id.0, &to.into(), &relayer.into(), fee);
+                let payout = PayoutTo {
+                    swap_id,
+                    terms: terms.clone(),
+                    to,
+                    fee,
+                    signature: keys.auth.sign(&digest).into(),
+                };
+                let claim = ClaimTo {
+                    swap_id,
+                    terms,
+                    secret,
+                    payout: payout.clone(),
+                };
+                Relayed::To {
+                    claim: Box::new(claim),
+                    payout: Box::new(payout),
+                }
+            }
         })
     }
 
@@ -511,9 +586,7 @@ impl User {
         Ok(match self.pay_to {
             None => self.railgun.note(&keys.note_entropy)?,
             Some(PayTo::Railgun(receiver)) => receiver.note(&keys.note_entropy)?,
-            Some(PayTo::Account(_)) => {
-                bail!("an account is paid by its own transaction, not a note")
-            }
+            Some(PayTo::Account(_)) => bail!("an account is paid with no note"),
         })
     }
 
@@ -527,9 +600,12 @@ impl User {
                     .into(),
                 note: None,
             },
-            Route::Railgun { .. } => Payout {
+            Route::Relayer { .. } => Payout {
                 user: keys.auth.address(),
-                note: Some(self.note(keys)?.commitment()),
+                note: match self.pay_to {
+                    Some(PayTo::Account(_)) => None,
+                    Some(PayTo::Railgun(_)) | None => Some(self.note(keys)?.commitment()),
+                },
             },
         })
     }

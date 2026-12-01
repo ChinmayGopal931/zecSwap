@@ -13,6 +13,7 @@ use crate::lightwallet::{self, Ahead, Era, Errand, Home, Sky, Trick};
 use crate::maker::{Fee, Mood};
 use crate::net::Line;
 use crate::node::Weather;
+use crate::relayer::Service;
 use crate::run::Report;
 use crate::seed::Seed;
 use crate::{Plan, cli, reverse};
@@ -169,14 +170,27 @@ impl Shrinks for Plan {
             Fee::None | Fee::Transparent(_) => false,
         };
         let kept = self.mood != Mood::KeepsFee || asked;
-        broken(&[(kept, "a maker that keeps the fee asks one under the cap")])
+        broken(&[
+            (kept, "a maker that keeps the fee asks one under the cap"),
+            (
+                self.relayer || !self.to_account,
+                "an account is paid through the relayer only on its route",
+            ),
+            (
+                self.to_account || self.service != Service::PaysNoAccount,
+                "a relayer pays out to no account only where one is to be paid",
+            ),
+        ])
     }
 
     fn simpler(&self) -> Vec<Step<Self>> {
         let mut steps = Steps::of(self);
         each!(steps, plan => plan, Plan {
             calms: [skew, linger_verify, linger_claim, zcash_loss],
-            also: [mood, service, fee, max_open_fee, railgun, private, multicall, clears, units],
+            also: [
+                mood, service, fee, max_open_fee, relayer, to_account, private, multicall, clears,
+                units,
+            ],
             apart: [weather, maker_line, relayer_line, crashes],
         });
         steps.fewer("crashes", 0, true, |plan| &mut plan.crashes, whole);

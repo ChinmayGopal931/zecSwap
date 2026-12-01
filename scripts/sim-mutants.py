@@ -108,6 +108,9 @@ MUTANTS = {
             "",
         ),
     ]),
+    "relayer-account-unchecked": (FORWARD, [
+        (USER, "                    relayer.terms().await?.payout_to.is_some(),\n", "                    true,\n"),
+    ]),
     "no-claim-margin": (FORWARD, [
         (
             JUDGE,
@@ -1020,7 +1023,7 @@ MUTANTS = {
         ),
     ]),
     "cli-route-unchecked": (COMMAND, [
-        (USER, "        match (&self.route, to) {\n", "        match (&Route::Account, PayTo::Account(Address::ZERO)) {\n"),
+        (USER, "        if let (Route::Account, PayTo::Railgun(_)) = (&self.route, to) {\n", "        if false {\n"),
     ]),
     "cli-account-payout-home": (COMMAND, [
         (USER, "            Some(PayTo::Account(to)) => to,\n", "            Some(PayTo::Account(_)) => chain.user,\n"),

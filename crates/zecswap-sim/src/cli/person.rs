@@ -82,7 +82,7 @@ impl Person {
         let (settlement, route) = match world.plan.railgun {
             true => (
                 Settlement::over(node.rpc(&name), world.chain.contract, None),
-                Route::Railgun {
+                Route::Relayer {
                     relayer: RelayerApi::over("http://relayer.sim", world.relayer_wire.clone()),
                     max_fee: CLAIM_RELAYER_FEE,
                 },
