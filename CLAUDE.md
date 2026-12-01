@@ -712,9 +712,9 @@ No hand-written example tests (Conventions). These stand in for them:
   terms name no expiry or the relayer cannot be read). A claim signs the relayer's fee of the
   moment, which the relayer always takes, and only where that is over the caller's cap the saved
   one, until it expires by the later of the block's time and the wall clock: a fee that rose
-  since is not the one the relayer holds the wallet to. The relayer keeps what it quoted in
-  memory alone, so a saved fee under the fee of the moment is never signed while that one is
-  within the cap: a relayer restarted since would refuse it until it expired.
+  since is not the one the relayer holds the wallet to. A relayer need not remember a quote
+  across a restart, so a saved fee under the fee of the moment is never signed while that one is
+  within the cap: one restarted since would refuse it until it expired.
 - **Open fee.** Where the maker asks one, a forward quote names a fee in ZEC and an address of
   its own (`docs/open-fee.md`): the wallet pays it before accepting, and the maker opens the swap
   only once it is mined. The client refuses a fee over its caller's cap (none, unless
