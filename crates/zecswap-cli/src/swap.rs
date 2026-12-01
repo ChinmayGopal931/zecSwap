@@ -210,7 +210,27 @@ struct Run {
     sweep: Option<[u8; 32]>,
     #[serde(default)]
     to: Option<String>,
+    #[serde(default)]
+    payer: Option<Payer>,
     finished: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Payer {
+    Relayer,
+    Account(Address),
+}
+
+impl Payer {
+    fn of(user: &User) -> Result<Self> {
+        Ok(match user.route() {
+            Route::Relayer { .. } => Self::Relayer,
+            Route::Account => {
+                let account = user.settlement().account();
+                Self::Account(account.context("paying an account needs USER_PRIVATE_KEY")?)
+            }
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -330,6 +350,9 @@ async fn saved_payee(store: &Store, user: User) -> Result<User> {
 
 async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User> {
     let saved = load(store)?.filter(|run| !run.finished);
+    if let Some(run) = &saved {
+        same_payer(run, &user)?;
+    }
     let (given, saved_to) = (given, saved.as_ref().and_then(|run| run.to.clone()));
     if given.is_none() && saved_to.is_none() {
         return Ok(user);
@@ -354,6 +377,22 @@ async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User
     match to {
         Some(to) => user.paying(to),
         None => Ok(user),
+    }
+}
+
+fn same_payer(run: &Run, user: &User) -> Result<()> {
+    let swap = number(run.index());
+    match (run.payer, Payer::of(user)?) {
+        (Some(Payer::Relayer), Payer::Account(_)) => {
+            bail!("swap #{swap} was started with --relayer: give --relayer to go on with it")
+        }
+        (Some(Payer::Account(account)), Payer::Relayer) => bail!(
+            "swap #{swap} was started as {account}'s own, with no relayer: leave --relayer off and set USER_PRIVATE_KEY to that account's key to go on with it"
+        ),
+        (Some(Payer::Account(account)), Payer::Account(keyed)) if account != keyed => bail!(
+            "swap #{swap} was started as {account}'s own, and USER_PRIVATE_KEY is {keyed}'s: set it to {account}'s key to go on with it"
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -415,6 +454,7 @@ async fn standing(store: &Store, user: &User) -> Result<Standing> {
             });
         }
     };
+    same_payer(&run, user)?;
     let chain = user.state(&swap).await?;
     let now = user.settlement().now().await?;
     let late = user.settlement().windows().await?.late;
@@ -468,7 +508,7 @@ pub async fn drive(
     ctx.account()?;
     let user = &paying(&ctx.store, user, given).await?;
     let to = user.pays_to().map(|to| to.to_string());
-    let mut run = start(&ctx.store, user, units, to.clone()).await?;
+    let mut run = start(&ctx.store, user, units, to.clone(), Payer::of(user)?).await?;
     anyhow::ensure!(
         run.to == to,
         "swap #{} is saved paying {}, and this run was set to pay {}",
@@ -509,7 +549,13 @@ pub async fn drive(
     }
 }
 
-async fn start(store: &Store, maker: &impl Opener, units: u32, to: Option<String>) -> Result<Run> {
+async fn start(
+    store: &Store,
+    maker: &impl Opener,
+    units: u32,
+    to: Option<String>,
+    payer: Payer,
+) -> Result<Run> {
     if let Some(run) = load(store)?
         && !run.finished
     {
@@ -526,6 +572,7 @@ async fn start(store: &Store, maker: &impl Opener, units: u32, to: Option<String
         deposit: None,
         sweep: None,
         to,
+        payer: Some(payer),
         finished: false,
     };
     store.save(STATE, &run)?;

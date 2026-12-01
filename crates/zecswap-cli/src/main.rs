@@ -77,7 +77,8 @@ enum Command {
     /// Runs the user side of a swap of ZEC for USDC against a maker, resuming an unfinished one.
     /// It pays the account whose key is in `USER_PRIVATE_KEY`, which sends the claim and the
     /// payout; or with `--relayer`, this seed's Railgun wallet, the relayer sending them for its
-    /// fee.
+    /// fee. An unfinished swap goes on only as it began: with `--relayer` if it had one, else
+    /// under the same `USER_PRIVATE_KEY`.
     Swap {
         #[command(flatten)]
         swap: SwapArgs,
