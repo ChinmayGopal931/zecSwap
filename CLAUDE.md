@@ -42,7 +42,7 @@ ZECSWAP_SIM_SEEDS=0..20000 ZECSWAP_SIM_RUNS=forward,reverse,deposits,guards,zcas
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_RUNS=forward cargo test -p zecswap-sim shrink -- --exact --ignored --nocapture   # a failing seed's plan made as simple as still fails the same way (Testing, Shrinking), kept beside the hunts with the command that replays it; ZECSWAP_SIM_SHRINK=1 has a hunt do so for the first seed of each new way of failing
 ZECSWAP_SIM_SEEDS=42 ZECSWAP_SIM_TRACE=1 cargo test -p zecswap-sim story -- --exact --ignored --nocapture   # one seed's plan, verdict and every event (reverse_story for its reverse swap, deposit_story for its deposits, zcash_story for its Zcash wallet, guard_story for its relayer, cli_story for its command-line wallet)
 ZECSWAP_SIM_SEEDS=0..300 cargo test -p zecswap-sim survey -- --exact --ignored --nocapture   # one line a seed: what was planned, how it ended (reverse_survey, deposit_survey, zcash_survey, guard_survey and cli_survey likewise); ZECSWAP_SIM_DIGEST=1 adds a digest of each seed's plan, verdict and whole trace
-scripts/sim-mutants.py 0..150                           # breaks 200 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
+scripts/sim-mutants.py 0..150                           # breaks 201 client, relayer and command-line rules in turn, in place, and names the seeds that catch each; a mutant rebuilds the crates it touches, incrementally unless CARGO_INCREMENTAL=0 (a second set of the workspace's artifacts and a gigabyte or two of caches under target), then runs its survey: a quarter of a minute for a forward, reverse, deposit or relayer mutant, a minute and a half for a Zcash wallet one, some three for a command-line one, about two hours in all on ten cores; a run cut short is undone by the next; names after the range pick mutants
 ZECSWAP_SIM_WORKERS=2 scripts/sim-mutants.py 0..150      # the same lines in the same order, two mutants at once, each in its own copy of the checkout and its target under target/sim-mutants (copy-on-write clones on APFS, which cargo takes as fresh; reflinks or whole copies elsewhere), removed at the end; the workers share CARGO_BUILD_JOBS and ZECSWAP_SIM_THREADS, so each costs a build's and a survey's memory, and on disk only what its builds change (a clone of a 3 GB target costs next to nothing until then); with incremental builds it no longer pays on ten cores, where eight relayer mutants took 231 s on two copies and 267 s on three against 140 s in place
 cargo clippy --workspace --all-targets; cargo fmt --all
 (cd contracts && forge test)                            # FOUNDRY_DISABLE_NIGHTLY_WARNING=1 hides the nightly banner
@@ -266,7 +266,11 @@ No hand-written example tests (Conventions). These stand in for them:
   seed in eight names it at the first typing of the first only, so that the second may not
   inherit it. One seed in six types a swap under way once with `--relayer` left off, or added
   where it began without, and one in six on the account route under another account's key: the
-  command must refuse before it does anything, and the person types it as before. The seed picks
+  command must refuse before it does anything, and the person types it as before. A quarter of
+  the seeds out of calm weather that swap through the relayer give `--max-fee` of the relayer's
+  fee whenever they start a swap and leave it off when they take one up again, and the relayer's
+  fee spikes for ten to twenty-five minutes, five to twenty after the first typing: the fee paid
+  must still be the relayer's own. The seed picks
   the maker as the forward
   run does, the route, the open fee (none, within the cap, over it, outside Orchard), the funds (one
   note, only several, short of the fee and deposit together, still unconfirmed when typed), one swap
@@ -477,8 +481,10 @@ No hand-written example tests (Conventions). These stand in for them:
   the terms check, the fee cap, the claim window's start, the maker's hour after `t1`, a relayer's
   offer of payouts to an account before a swap that needs one, signing its fee for one, not
   the fee into Railgun, and signing the fee saved with the swap where the fee of the moment is
-  over the cap (its expiry has no mutant: past it the relayer refuses the saved fee as the client
-  refuses the dearer one, so no seed tells them apart); reverse, no
+  over the cap, the one the quote was offered and not one asked again at the accept (its expiry
+  has no mutant: past it the relayer refuses the saved fee as the client refuses the dearer one,
+  so no seed tells them apart; nor has signing it where the fee of the moment would leave
+  nothing, as no seed's fee nears its amount); reverse, no
   ready after a refund,
   the whole deposit before a ready, a ready's life before `t0`, saving a ready's deadline and a
   refund before sending them, no refund while a signed ready may land or before `t1` when ready, the
@@ -515,7 +521,8 @@ No hand-written example tests (Conventions). These stand in for them:
   deposit mined before a sweep back and the sweep mined before `finish`, resuming only an
   unfinished run, refusing another version's file, saving the recipient with the quote, refusing
   another `--to` while a swap is under way, a new swap taking up a finished one's recipient,
-  saving whom a swap was begun for and refusing to take it up for another, an
+  refusing to take a swap up for another than it was begun for, keeping the `--max-fee` it was
+  begun with when none is given again, an
   account the contract never pays, a checksum that
   fails and a recipient of the other route, paying the account and the Railgun note it names, of
   `deposit`, saving a request and removing it once landed, and of `reverse`, no ready once a
@@ -575,17 +582,19 @@ No hand-written example tests (Conventions). These stand in for them:
   swap relayers that serve
   another deployment, at the quote or at the claim, ask over the fee cap for good (into Railgun
   or to an account), stop paying out to
-  accounts while a swap that needs them runs, or are the maker, a relayer that cannot be read as
-  a swap is accepted (no fee is saved then), `payouts.rs`'s two reads and `swap_events`, which
+  accounts while a swap that needs them runs, or are the maker, `payouts.rs`'s two reads and
+  `swap_events`, which
   only the services call, the
   JNI bindings, and of the CLI `swap --to 0x… --relayer` (the forward run pays an account through
   the relayer; the command-line run types `--to` with `--relayer` only for a `0zk` address),
   `swap --status` for another payer than its swap's,
   words typed on a terminal, `status`, `send`, `send-many`, a mainnet directory, a funding and its
   deadline read at one block (a race no seed meets), and a crash inside
-  a save itself (a kill lands between steps, never inside a write). Seven of the CLI's rules have no
+  a save itself (a kill lands between steps, never inside a write). Eight of the CLI's rules have no
   mutant, as no seed notices them gone: refusing to accept a reverse swap once its USDC was asked
-  back (no seed asks before the accept), refusing a birthday's tree state of another height (the
+  back (no seed asks before the accept), keeping the `--max-fee` a reverse swap began with (the
+  person gives the same one at every typing, and the reverse relayer's fee never changes),
+  refusing a birthday's tree state of another height (the
   simulated server's misplaced answers never move a birthday past the wallet's first note), saving
   the quote or the accept (a lost quote is asked again at the next index, and the maker answers an
   accept again with the same swap), waiting for
@@ -706,15 +715,16 @@ No hand-written example tests (Conventions). These stand in for them:
   (`POST /v1/claim/hold`) once its deposit is out, for the relayer to send the moment the window
   opens: the relayer then holds the share long before the claim, a trust the design accepts.
   The forward client hands its share to no relayer that is the swap's maker, which would then
-  hold both, nor to one that serves another deployment: it refuses both at every claim, and at
-  the quote where the relayer is to pay an account. As a swap is accepted it saves the relayer's
-  fee for that kind of payout with its `feeExpiresAt` (`UserSwap::relayer_fee`; none where the
-  terms name no expiry or the relayer cannot be read). A claim signs the relayer's fee of the
-  moment, which the relayer always takes, and only where that is over the caller's cap the saved
-  one, until it expires by the later of the block's time and the wall clock: a fee that rose
-  since is not the one the relayer holds the wallet to. A relayer need not remember a quote
-  across a restart, so a saved fee under the fee of the moment is never signed while that one is
-  within the cap: one restarted since would refuse it until it expired.
+  hold both, nor to one that serves another deployment: it refuses both at the quote and at
+  every claim. The quote also refuses a relayer whose fee for that kind of payout is over the
+  caller's cap or leaves nothing, and keeps that fee with its `feeExpiresAt`
+  (`Quoted::relayer_fee`, saved with the swap as `UserSwap::relayer_fee`; none where the terms
+  name no expiry). A claim signs the relayer's fee of the moment, which the relayer always takes,
+  and only where that is over the caller's cap or would leave nothing the saved one, until it
+  expires by the later of the block's time and the wall clock: a fee that rose since is not the
+  one the relayer holds the wallet to. A relayer need not remember a quote across a restart, so a
+  saved fee under the fee of the moment is never signed while that one is payable: one restarted
+  since would refuse it until it expired.
 - **Open fee.** Where the maker asks one, a forward quote names a fee in ZEC and an address of
   its own (`docs/open-fee.md`): the wallet pays it before accepting, and the maker opens the swap
   only once it is mined. The client refuses a fee over its caller's cap (none, unless
@@ -788,7 +798,9 @@ No hand-written example tests (Conventions). These stand in for them:
 - The CLI resumes the `swap.json` in its data dir, and one in another version's format stops it
   (`swap.json is another version's`): rename a finished one `swap.json.finished-<date>`. A swap
   begun with `--relayer` resumes only with it, and one begun without only under the same
-  `USER_PRIVATE_KEY`; a `swap.json` from before the payer was saved resumes as typed.
+  `USER_PRIVATE_KEY`. A swap, forward or reverse, keeps the `--max-fee` it began with unless
+  another is given; a `swap.json` from before the payer was saved, or a `reverse.json` from
+  before its cap was, is another version's.
 - Rust is pinned to 1.92, the Android SDK's Rust backend's. Hence alloy 1.8, as alloy 2 needs
   Rust 1.94.1; alloy-core (`alloy-primitives`, `alloy-sol-type-parser`) runs at 1.7. `cargo update`
   stays within the pin (resolver 3).
