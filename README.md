@@ -129,11 +129,22 @@ differential tests. The recovery campaign checks both chains through claim or re
 Zcash sweep. The relayer campaign checks which transfers settle when requests overlap. Both
 campaigns use simulated services. Set `ZECSWAP_SIM_SEEDS` to a single seed to replay a case.
 
-A testnet wallet, to try the user's side:
+A testnet wallet, to try the user's side. Its 24 recovery words open the same ZEC, Railgun wallet
+and deposit addresses in Veylor, and Veylor's words open them here. Add `--json` to any command for
+one JSON document on stdout.
 
 ```sh
-cargo run -p zecswap-cli -- --data-dir .testnet/user init     # prints the address to fund
+cargo run -p zecswap-cli -- --data-dir .testnet/user init             # new words, prints the address to fund
+cargo run -p zecswap-cli -- --data-dir .testnet/user init --restore --birthday 4600000 < words.txt
+cargo run -p zecswap-cli -- --data-dir .testnet/user backup           # prints the 24 words and the swap key branch
+cargo run -p zecswap-cli -- --data-dir .testnet/user receive --amount 0.5   # a zcash: link and QR, then waits
 cargo run -p zecswap-cli -- --data-dir .testnet/user status
+cargo run -p zecswap-cli -- --data-dir .testnet/user swap --quote     # ZEC for USDC: the terms, nothing paid
+cargo run -p zecswap-cli -- --data-dir .testnet/user swap --relayer …  # runs or resumes one; --status explains it
+cargo run -p zecswap-cli -- --data-dir .testnet/user reverse --relayer …   # USDC for ZEC; --refund asks for the USDC back
+cargo run -p zecswap-cli -- --data-dir .testnet/user swap --relayer … --to 0zk1…   # the USDC to someone else's Railgun wallet
+cargo run -p zecswap-cli -- --data-dir .testnet/user reverse --relayer … --to utest1…  # the ZEC to someone else's address
+cargo run -p zecswap-cli -- --data-dir .testnet/user deposit --wait   # an ethereum: link and QR, then shields what arrives
 ```
 
 ## Deploying the contract

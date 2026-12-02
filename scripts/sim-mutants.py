@@ -37,6 +37,10 @@ FUNDING = "crates/zecswap-chain/src/evm/funding.rs"
 CANONICAL = "crates/zecswap-chain/src/evm/canonical.rs"
 CLI_SWAP = "crates/zecswap-cli/src/swap.rs"
 CLI_DEPOSIT = "crates/zecswap-cli/src/deposit.rs"
+CLI_LIB = "crates/zecswap-cli/src/lib.rs"
+CLI_REVERSE = "crates/zecswap-cli/src/reverse.rs"
+CLI_WALLET = "crates/zecswap-cli/src/wallet.rs"
+CLI_STORE = "crates/zecswap-cli/src/store.rs"
 BACKUP = pathlib.Path("target") / "sim-mutants"
 RUNNING = set()
 HALT = threading.Event()
@@ -102,6 +106,40 @@ MUTANTS = {
             USER,
             '        self.deep(swap, "account payout", |chain| chain.paid_out)\n            .await?;\n',
             "",
+        ),
+    ]),
+    "paid-out-depth-0": (FORWARD, [
+        (
+            USER,
+            '            Stage::Claimed if chain.paid_out => return self.paid_before(swap, "payout").await,\n',
+            "            Stage::Claimed if chain.paid_out => return Ok(Paid { amount: 0, tx: None }),\n",
+        ),
+    ]),
+    "account-paid-out-depth-0": (FORWARD, [
+        (
+            USER,
+            '                return self.paid_before(swap, "account payout").await;\n',
+            "                return Ok(Paid { amount: 0, tx: None });\n",
+        ),
+    ]),
+    "relayer-account-unchecked": (FORWARD, [
+        (
+            USER,
+            '                    (true, None) => {\n                        bail!("the relayer pays out to no address: it could never claim")\n                    }\n',
+            "                    (true, None) => 0,\n",
+        ),
+    ]),
+    "account-payout-railgun-fee": (FORWARD, [
+        (USER, "            (Some(_), Some(offered)) => offered.fee,\n", "            (Some(_), Some(_)) => terms.fee,\n"),
+    ]),
+    "saved-fee-ignored": (FORWARD, [
+        (USER, "                    true => saved.fee.min(fee),\n", "                    true => fee,\n"),
+    ]),
+    "saved-fee-asked-again": (FORWARD, [
+        (
+            USER,
+            "            relayer_fee: *relayer_fee,\n",
+            "            relayer_fee: {\n                let _ = relayer_fee;\n                let to_account = matches!(self.pay_to, Some(PayTo::Account(_)));\n                match &self.route {\n                    Route::Account => None,\n                    Route::Relayer { relayer, .. } => relayer\n                        .terms()\n                        .await\n                        .ok()\n                        .and_then(|terms| terms.quoted_fee(to_account)),\n                }\n            },\n",
         ),
     ]),
     "no-claim-margin": (FORWARD, [
@@ -457,8 +495,8 @@ MUTANTS = {
     "joint-imported-twice": (ZCASH, [
         (
             WALLET,
-            "        if let Some(account) = self.find_joint(joint, &ufvk)? {\n            return Ok(account);\n        }\n        self.check_server(client).await?;\n        let birthday = Self::birthday_at_tip(client).await?;\n        let purpose",
-            "        self.check_server(client).await?;\n        let birthday = Self::birthday_at_tip(client).await?;\n        let purpose",
+            "        if let Some(account) = self.find_joint(joint, &ufvk)? {\n            return Ok(account);\n        }\n        self.check_server(client).await?;\n        let birthday = Self::birthday_at(client, None).await?;\n        let purpose",
+            "        self.check_server(client).await?;\n        let birthday = Self::birthday_at(client, None).await?;\n        let purpose",
         ),
     ]),
     "any-joint-tracked": (ZCASH, [
@@ -909,7 +947,7 @@ MUTANTS = {
         (FUNDING, '            Err(Error::WrongTerms(_)) => return Err(FundingError::Rejected(mismatch)),', '            Err(Error::WrongTerms(_)) => {}'),
     ]),
     "cli-index-unsaved": (COMMAND, [
-        (CLI_SWAP, "    store.save(NEXT_INDEX, &(index + 1))?;\n", ""),
+        (CLI_LIB, "    store.save(NEXT_INDEX, &(index + 1))?;\n", ""),
     ]),
     "cli-fee-unsaved": (COMMAND, [
         (
@@ -962,13 +1000,97 @@ MUTANTS = {
         (CLI_SWAP, "        && !run.finished\n", "        && run.finished\n"),
     ]),
     "cli-other-versions-overwritten": (COMMAND, [
-        (CLI_SWAP, "    let saved = store.load::<Run>(STATE).with_context(|| {", "    let saved = store.load::<Run>(STATE).or_else(|_| Ok::<_, anyhow::Error>(None)).with_context(|| {"),
+        (CLI_SWAP, "        .load::<Run>(STATE)\n        .with_context(", "        .load::<Run>(STATE)\n        .or_else(|_| Ok::<_, anyhow::Error>(None))\n        .with_context("),
     ]),
     "cli-request-unsaved": (COMMAND, [
         (CLI_DEPOSIT, "            store.save(PENDING, &pending)\n", "            let _ = pending;\n            Ok(())\n"),
     ]),
     "cli-landed-request-kept": (COMMAND, [
-        (CLI_DEPOSIT, "                report(index, &deposit);\n                store.remove(PENDING)?;\n", "                report(index, &deposit);\n"),
+        (CLI_DEPOSIT, "                shielded.push(report(index, &deposit));\n                store.remove(PENDING)?;\n", "                shielded.push(report(index, &deposit));\n"),
+    ]),
+    "cli-reverse-readies-after-refund-asked": (COMMAND, [
+        (
+            CLI_REVERSE,
+            "            Stage::Open if run.refund_wanted || now + READY_LEAD >= chain.t0 => {\n                refund_now(",
+            "            Stage::Open if now + READY_LEAD >= chain.t0 => {\n                refund_now(",
+        ),
+    ]),
+    "cli-reverse-ready-unsaved": (COMMAND, [
+        (CLI_REVERSE, "                copy.swap = signed.clone();\n                store.save(STATE, &copy)\n", "                let _ = signed;\n                Ok(())\n"),
+    ]),
+    "cli-reverse-refund-unsaved": (COMMAND, [
+        (CLI_REVERSE, "            copy.swap = refunding.clone();\n            store.save(STATE, &copy)\n", "            let _ = refunding;\n            Ok(())\n"),
+    ]),
+    "cli-reverse-receive-unsaved": (COMMAND, [
+        (CLI_REVERSE, "                run.swept = swept;\n                ctx.store.save(STATE, run)?;\n", "                run.swept = swept;\n"),
+    ]),
+    "cli-reverse-nothing-forgotten": (COMMAND, [
+        (CLI_REVERSE, "        ctx.wallet.forget(account)?;\n", "        let _ = account;\n"),
+    ]),
+    "cli-reverse-unfinished-replaced": (COMMAND, [
+        (CLI_REVERSE, "        && !run.finished\n", "        && run.finished\n"),
+    ]),
+    "cli-recipient-unsaved": (COMMAND, [
+        (CLI_SWAP, "        sweep: None,\n        to,\n", "        sweep: None,\n        to: None,\n"),
+    ]),
+    "cli-recipient-switched": (COMMAND, [
+        (CLI_SWAP, "            if given.is_some() && given != saved_to {", "            if false {"),
+    ]),
+    "cli-recipient-inherited": (COMMAND, [
+        (CLI_SWAP, "    let saved = load(store)?.filter(|run| !run.finished);\n", "    let saved = load(store)?;\n"),
+    ]),
+    "cli-payer-switched": (COMMAND, [
+        (CLI_SWAP, "        same_payer(run, &user)?;\n", "        let _ = run;\n"),
+    ]),
+    "cli-fee-cap-forgotten": (COMMAND, [
+        (
+            CLI_SWAP,
+            "        (None, Some(Payer::Relayer { max_fee })) => user.with_max_fee(max_fee),\n",
+            "        (None, Some(Payer::Relayer { .. })) => user,\n",
+        ),
+    ]),
+    "cli-unpayable-account-accepted": (COMMAND, [
+        (
+            USER,
+            "        if let Some(PayTo::Account(to)) = self.pay_to {\n            let vault_logic",
+            "        if let Some(PayTo::Account(to)) = None::<PayTo> {\n            let vault_logic",
+        ),
+    ]),
+    "cli-checksum-unchecked": (COMMAND, [
+        (
+            USER,
+            "            true => Address::parse_checksummed(format!(\"0x{digits}\"), None)\n",
+            "            true => digits.parse::<Address>()\n",
+        ),
+    ]),
+    "cli-route-unchecked": (COMMAND, [
+        (USER, "        if let (Route::Account, PayTo::Railgun(_)) = (&self.route, to) {\n", "        if false {\n"),
+    ]),
+    "cli-account-payout-home": (COMMAND, [
+        (USER, "            Some(PayTo::Account(to)) => to,\n", "            Some(PayTo::Account(_)) => chain.user,\n"),
+    ]),
+    "cli-railgun-payout-home": (COMMAND, [
+        (
+            USER,
+            "            Some(PayTo::Railgun(receiver)) => receiver.note(&keys.note_entropy)?,\n",
+            "            Some(PayTo::Railgun(_)) => self.railgun.note(&keys.note_entropy)?,\n",
+        ),
+    ]),
+    "cli-reverse-recipient-unsaved": (COMMAND, [
+        (CLI_REVERSE, "        swept: 0,\n        to,\n", "        swept: 0,\n        to: None,\n"),
+    ]),
+    "cli-reverse-recipient-switched": (COMMAND, [
+        (CLI_REVERSE, "        if to.is_some() && to != run.to {\n", "        if false {\n"),
+    ]),
+    "cli-reverse-recipient-unchecked": (COMMAND, [
+        (CLI_REVERSE, "    if let Some(to) = &to {\n        SweepIntent::recipient(", "    if let Some(to) = None::<&String> {\n        SweepIntent::recipient("),
+    ]),
+    "cli-reverse-sweeps-home": (COMMAND, [
+        (
+            CLI_REVERSE,
+            "                    Some(to) => to.parse().context(\"the saved destination\")?,\n",
+            "                    Some(_) => ctx.wallet.fresh_address(ctx.account()?)?.parse()?,\n",
+        ),
     ]),
     "cli-sweep-unsaved": (COMMAND, [
         (CLI_SWAP, "            run.sweep = Some(*txid.as_ref());\n            ctx.store.save(STATE, run)?;\n", ""),
@@ -976,13 +1098,37 @@ MUTANTS = {
     "cli-sweep-before-the-deposit-is-mined": (COMMAND, [
         (CLI_SWAP, "        Ok(ctx.wallet.is_mined(deposit)? && funds.spendable == funds.total)", "        Ok(funds.spendable == funds.total)"),
     ]),
+    "cli-sweep-finished-early": (COMMAND, [
+        (CLI_SWAP, "Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))", "Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))"),
+        (CLI_SWAP, "            ctx.wallet.is_confirmed(txid)?,\n", "            ctx.wallet.is_mined(txid)?,\n"),
+    ]),
+    "cli-key-branch-fixed": (COMMAND, [
+        (CLI_WALLET, "    ctx.store.keep_key_branch(branch)?;\n", "    ctx.store.keep_key_branch(0)?;\n"),
+    ]),
+    "cli-init-not-retried": (COMMAND, [
+        (CLI_WALLET, "    let seed = match ctx.store.has_seed() {\n", "    let seed = match false {\n"),
+    ]),
+    "cli-unlocked": (COMMAND, [
+        (CLI_STORE, "        file.try_lock().map_err(|_| {\n", "        Ok::<(), ()>(()).map_err(|_| {\n"),
+    ]),
+    "cli-reverse-refund-finished-early": (COMMAND, [
+        (
+            CLI_REVERSE,
+            "            Stage::Refunded if chain.paid_out && user.paid_out_deep(&run.swap).await? => {\n",
+            "            Stage::Refunded if chain.paid_out => {\n",
+        ),
+    ]),
+    "cli-reverse-sweep-finished-early": (COMMAND, [
+        (CLI_REVERSE, "Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))", "Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))"),
+        (CLI_REVERSE, "        if ctx.wallet.is_confirmed(txid)? {\n", "        if ctx.wallet.is_mined(txid)? {\n"),
+    ]),
     "cli-sweep-not-awaited": (COMMAND, [
         (
             CLI_SWAP,
-            '        ctx.sync_until(|ctx| Ok(ctx.wallet.is_mined(txid)? || ctx.wallet.is_expired(txid)?))\n'
+            '        ctx.sync_until(|ctx| Ok(ctx.wallet.is_confirmed(txid)? || ctx.wallet.is_expired(txid)?))\n'
             '            .await?;\n'
             '        anyhow::ensure!(\n'
-            '            ctx.wallet.is_mined(txid)?,\n'
+            '            ctx.wallet.is_confirmed(txid)?,\n'
             '            "the sweep back {txid} expired unmined: type swap again to sweep afresh"\n'
             '        );\n',
             "",

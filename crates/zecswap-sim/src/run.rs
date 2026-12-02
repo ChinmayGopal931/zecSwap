@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use alloy::primitives::{B256, U256};
 use alloy::signers::local::PrivateKeySigner;
+use alloy::sol_types::SolEvent;
 use tokio::task::{JoinHandle, LocalSet, spawn_local};
 use tokio::time::{Instant, sleep, sleep_until};
 use zecswap_chain::evm::judge::READY_DEPTH;
@@ -16,7 +17,7 @@ use crate::maker::{Fee, Maker, MakerDoor, Mood, T0_TO_T1, TO_T0};
 use crate::net::{Line, Net};
 use crate::node::{Node, PROTECT, SLOT, Weather};
 use crate::panics::{self, Named};
-use crate::relayer::{FEE, Relayer, RelayerDoor, Service};
+use crate::relayer::{FEE, FEE_TO, Pricing, RISE, Relayer, RelayerDoor, Service};
 use crate::seed::Seed;
 use crate::wallet::{End, Saved, Wallet, Way};
 use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, Shares, Skewed, UNIT, key};
@@ -28,6 +29,8 @@ const HORIZON: u64 = zecswap_client::MAX_TIME_TO_T0 + T0_TO_T1 + LATE_WINDOW + 3
 const OPEN_FEE: u64 = 40_000;
 const CLAIMED: u8 = 3;
 const REFUNDED: u8 = 4;
+const MAX_FEE: u128 = 2 * FEE;
+const FEE_SLACK: u64 = 5 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -36,15 +39,18 @@ pub struct Plan {
     pub relayer_line: Line,
     pub mood: Mood,
     pub service: Service,
+    pub pricing: Pricing,
     pub fee: Fee,
     pub max_open_fee: u64,
-    pub railgun: bool,
+    pub relayer: bool,
+    pub to_account: bool,
     pub private: bool,
     pub multicall: bool,
     pub crashes: Vec<(u64, u64)>,
     pub skew: i64,
     pub linger_verify: Option<i64>,
     pub linger_claim: Option<i64>,
+    pub payout_kill: Option<(u64, u64)>,
     pub clears: u64,
     pub zcash_loss: u64,
     pub units: u32,
@@ -58,15 +64,18 @@ impl Plan {
             relayer_line: Line::CLEAR,
             mood: Mood::Honest,
             service: Service::Honest,
+            pricing: Pricing::Fixed,
             fee: Fee::None,
             max_open_fee: 0,
-            railgun: true,
+            relayer: true,
+            to_account: false,
             private: false,
             multicall: true,
             crashes: Vec::new(),
             skew: 0,
             linger_verify: None,
             linger_claim: None,
+            payout_kill: None,
             clears: 0,
             zcash_loss: 0,
             units: 1,
@@ -75,6 +84,7 @@ impl Plan {
 
     pub fn from_seed(seed: Seed) -> Self {
         let roll = |what: &str, bound: u64| seed.below(what, 0, bound);
+        let relayer = roll("route", 4) != 0;
         let calm = roll("sky", 100) < 25;
         let up_to = |what: &str, most: u64| if calm { 0 } else { roll(what, most + 1) };
         let line = |who: &str| Line {
@@ -143,9 +153,18 @@ impl Plan {
                 0 => Service::SkipsPayouts,
                 _ => Service::Honest,
             },
+            pricing: match (relayer, roll("pricing", 6)) {
+                (true, 0) => Pricing::Rises(seed.between("rise-at", 0, 10, 60)),
+                (true, 1) => Pricing::Spikes(
+                    seed.between("spike-at", 0, 20, 150),
+                    seed.between("spike-lasts", 0, 5 * 60, 20 * 60),
+                ),
+                _ => Pricing::Fixed,
+            },
             fee,
             max_open_fee,
-            railgun: roll("route", 4) != 0,
+            relayer,
+            to_account: relayer && roll("payee", 4) == 0,
             private: roll("private", 2) == 0,
             multicall: roll("multicall", 2) == 0,
             crashes,
@@ -161,16 +180,26 @@ impl Plan {
                 3 => Some(roll("linger-claim-early", 421) as i64),
                 _ => None,
             },
+            payout_kill: (up_to("payout-kill", 1) == 1).then(|| {
+                (
+                    roll("payout-kill-after", 9),
+                    1 + roll("payout-kill-rest", 6),
+                )
+            }),
             clears: seed.between("clears", 0, 10 * 60, TO_T0 + 30 * 60),
             zcash_loss: up_to("zcash-loss", 100),
             units: 1 + roll("units", 2) as u32,
         };
+        if plan.to_account && roll("pays-no-account", 4) == 0 {
+            plan.service = Service::PaysNoAccount;
+        }
         let focus = roll("focus", 10);
         if focus < 2 {
             plan.private = false;
             plan.crashes.clear();
             plan.linger_verify = None;
             plan.linger_claim = None;
+            plan.payout_kill = None;
             plan.service = Service::Honest;
             (plan.fee, plan.max_open_fee) = (Fee::None, 0);
             plan.weather.reorg_depth = 2;
@@ -206,6 +235,7 @@ impl Plan {
             && self.crashes.is_empty()
             && self.linger_verify.is_none()
             && self.linger_claim.is_none()
+            && self.payout_kill.is_none()
     }
 }
 
@@ -377,6 +407,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
     );
     let relayer = Relayer::new(
         plan.service,
+        plan.pricing,
         chain.clone(),
         connect(&node, &chain, "relayer", relayer_key, plan.private, &alarms),
     );
@@ -412,8 +443,11 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
             Arc::new(RelayerDoor(relayer)),
             log,
         ),
-        way: match plan.railgun {
-            true => Way::Railgun { max_fee: 2 * FEE },
+        way: match plan.relayer {
+            true => Way::Relayer {
+                max_fee: MAX_FEE,
+                to: plan.to_account.then(|| key(seed, "payee").address()),
+            },
             false => Way::Account {
                 key: user_key,
                 private: plan.private,
@@ -424,6 +458,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report {
         funds: 100_000_000,
         linger_verify: plan.linger_verify,
         linger_claim: plan.linger_claim,
+        payout_kill: plan.payout_kill,
         saved: Arc::default(),
         alarms: alarms.clone(),
     });
@@ -575,8 +610,13 @@ impl World {
         let recorded = swap.map(|swap| self.chain.recorded(swap.id));
         let stage = recorded.map(|recorded| recorded.stage);
         let deposit = saved.deposit.filter(|id| self.zcash.confirmations(*id) > 0);
-        let settled = self.plan.clears + SETTLE.as_secs() + LATE_WINDOW < HORIZON;
+        let late = LATE_WINDOW + SETTLE.as_secs();
+        let settled = self.plan.clears + late < HORIZON
+            && swap.is_none_or(|swap| swap.opened.t1 + late < EPOCH + HORIZON);
 
+        if saved.deposit.is_some() && self.plan.service == Service::PaysNoAccount {
+            fail("the wallet deposited for a swap its relayer would never claim".into());
+        }
         if saved.deposit.is_some() && self.plan.mood.cheats_on_terms() {
             fail(format!(
                 "the wallet deposited though its maker was {:?}",
@@ -599,6 +639,16 @@ impl World {
         if saved.paid_shallow {
             fail(format!(
                 "the wallet called the swap paid on a payout under {READY_DEPTH} blocks deep"
+            ));
+        }
+        let held = saved.quoted.as_ref().and_then(|quoted| quoted.relayer_fee);
+        if let (Some(held), Some(refused)) = (held, saved.fee_refused)
+            && held.fee <= MAX_FEE
+            && refused + FEE_SLACK < held.expires_at
+        {
+            fail(format!(
+                "the wallet refused the relayer's fee at {refused} though the {} it was quoted was held until {}",
+                held.fee, held.expires_at
             ));
         }
         if let (Some(swap), Some(recorded), Some(z)) = (swap, recorded, self.z(&saved)) {
@@ -647,7 +697,13 @@ impl World {
             }
             if deposit.is_some() && settled {
                 match recorded.stage {
-                    CLAIMED => self.paid(swap.opened.amount, &saved, recorded.paid_out, &mut fail),
+                    CLAIMED => self.paid(
+                        swap.id,
+                        swap.opened.amount,
+                        &saved,
+                        recorded.paid_out,
+                        &mut fail,
+                    ),
                     REFUNDED => {
                         if saved.ended != Some(End::SweptBack(swap.deposit_zat)) {
                             fail(format!(
@@ -663,7 +719,9 @@ impl World {
             }
         }
         if self.plan.calm() {
+            let refused = self.plan.service == Service::PaysNoAccount;
             let fine = match (self.plan.mood, self.plan.fee, &saved.ended) {
+                (_, _, ended) if refused => ended.is_none() && saved.deposit.is_none(),
                 (_, Fee::Transparent(_), None) => true,
                 (_, Fee::Asked(fee), None) if fee > self.plan.max_open_fee => true,
                 (_, Fee::Transparent(_), _) => false,
@@ -695,18 +753,42 @@ impl World {
         }
     }
 
-    fn paid(&self, amount: u128, saved: &Saved, paid_out: bool, fail: &mut impl FnMut(String)) {
+    fn paid(
+        &self,
+        id: B256,
+        amount: u128,
+        saved: &Saved,
+        paid_out: bool,
+        fail: &mut impl FnMut(String),
+    ) {
         if !matches!(saved.ended, Some(End::Paid(_))) {
             fail(format!(
                 "the swap was claimed and the wallet ended {:?}",
                 saved.ended
             ));
         }
-        if !self.plan.railgun {
-            let held = self.chain.token_balance(key(self.seed, "user").address());
-            if held != amount {
+        let risen = match self.plan.pricing {
+            Pricing::Rises(_) => Some(RISE),
+            Pricing::Fixed | Pricing::Spikes(..) => None,
+        };
+        if !self.plan.relayer || self.plan.to_account {
+            let (recipient, fee) = match self.plan.to_account {
+                true => (key(self.seed, "payee").address(), FEE_TO),
+                false => (key(self.seed, "user").address(), 0),
+            };
+            let asked = [Some(fee), risen.map(|risen| fee + risen)];
+            let mut asked = asked.into_iter().flatten();
+            let paid = asked.find(|fee| self.chain.paid_to_account(id, recipient, amount, *fee));
+            let held = self.chain.token_balance(recipient);
+            if !paid_out || paid.is_none() {
                 fail(format!(
-                    "the user's account holds {held} of the {amount} claimed"
+                    "no token transfer for the {amount} claimed by {recipient}, less a fee of {fee}"
+                ));
+            }
+            let fee = paid.unwrap_or(fee);
+            if held != amount - fee {
+                fail(format!(
+                    "the account paid holds {held} of the {amount} claimed, less a fee of {fee}"
                 ));
             }
             return;
@@ -714,10 +796,13 @@ impl World {
         let Some(index) = saved.quoted.as_ref().map(|quoted| quoted.index) else {
             return;
         };
-        let (shielded, held) = shielded_to(&self.chain, &self.user_seed, index, amount);
-        if !paid_out || !held {
+        let seeds = (&self.user_seed[..], &self.user_seed[..], 0);
+        let asked = [Some(FEE), risen.map(|risen| FEE + risen)];
+        let mut asked = asked.into_iter().flatten();
+        let shielded = |fee| shielded_net(&self.chain, id, seeds, index, amount - fee).is_some();
+        if !paid_out || !asked.any(shielded) {
             fail(format!(
-                "the swap was claimed and {shielded} never reached the user's note (paid out: {paid_out})"
+                "no verified shielded payout for the {amount} claimed (paid out: {paid_out})"
             ));
         }
     }
@@ -725,18 +810,47 @@ impl World {
 
 pub(crate) fn shielded_to(
     chain: &Chain,
-    user_seed: &[u8],
+    id: B256,
+    seeds: (&[u8], &[u8], u32),
     index: u32,
     amount: u128,
-) -> (u128, bool) {
-    let keys = derive_user_keys(user_seed, NetworkType::Test, 0, index).expect("keys");
-    let note = RailgunKeys::from_seed(user_seed, 0)
-        .note(&keys.note_entropy)
-        .expect("the user's note");
-    let value = amount - FEE;
-    let shielded = value - value * 25 / 10_000;
-    let ours = (B256::from(note.npk), shielded);
-    (shielded, chain.shielded().contains(&ours))
+) -> Option<u128> {
+    shielded_net(chain, id, seeds, index, amount.checked_sub(FEE)?)
+}
+
+fn shielded_net(
+    chain: &Chain,
+    id: B256,
+    (user_seed, railgun_seed, branch): (&[u8], &[u8], u32),
+    index: u32,
+    net: u128,
+) -> Option<u128> {
+    let keys = derive_user_keys(user_seed, NetworkType::Test, branch, index).expect("keys");
+    let recipient = RailgunKeys::from_seed(railgun_seed, 0);
+    let note = recipient.note(&keys.note_entropy).expect("the user's note");
+    let logs = chain.node.logs();
+    let mut payouts = logs.iter().filter_map(|logged| {
+        if logged.log.address != chain.contract {
+            return None;
+        }
+        let paid = zecswap_chain::evm::IZecSwap::PaidOut::decode_log(&logged.log).ok()?;
+        (paid.id == id).then_some(logged.tx)
+    });
+    let tx = payouts.next()?;
+    if payouts.next().is_some() {
+        return None;
+    }
+    let receipts = chain.mined_shields();
+    crate::world::received_shield(
+        receipts
+            .iter()
+            .filter(|(hash, _)| *hash == tx)
+            .map(|(_, receipt)| receipt),
+        chain.token,
+        &recipient,
+        &note,
+        net,
+    )
 }
 
 pub(crate) fn notes(node: &Node) -> Arc<dyn Fn(String) + Send + Sync> {

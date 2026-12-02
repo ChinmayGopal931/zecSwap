@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use zecswap_railgun::{Keys, OutputCiphertext, Received, ShieldCiphertext, ShieldNote};
+use zecswap_railgun::{Keys, OutputCiphertext, Received, Receiver, ShieldCiphertext, ShieldNote};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,11 +34,36 @@ struct Output {
 }
 
 #[derive(Deserialize)]
+struct Chain {
+    #[serde(rename = "type")]
+    kind: u8,
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct Address {
+    address: String,
+    wallet: usize,
+    chain: Option<Chain>,
+}
+
+#[derive(Deserialize)]
+struct Refused {
+    why: String,
+    address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Vectors {
     wallets: Vec<Wallet>,
     notes: Vec<Note>,
     outputs: Vec<Output>,
+    addresses: Vec<Address>,
+    refused_addresses: Vec<Refused>,
 }
+
+const EVM_CHAINS: [u64; 3] = [1, 11_155_111, 137];
 
 fn vectors() -> Vectors {
     serde_json::from_str(include_str!("engine-vectors.json")).unwrap()
@@ -66,6 +91,38 @@ fn keys_and_addresses_match_the_engine() {
             bytes(&wallet.viewing_public_key)
         );
         assert_eq!(keys.address(), wallet.address);
+    }
+}
+
+#[test]
+fn addresses_read_as_the_engine_wrote_them() {
+    let vectors = vectors();
+    for vector in &vectors.addresses {
+        let receiver = keys(&vectors.wallets[vector.wallet]).receiver();
+        for chain_id in EVM_CHAINS {
+            let read = Receiver::from_address(&vector.address, chain_id);
+            let ours = vector
+                .chain
+                .as_ref()
+                .is_none_or(|chain| chain.kind == 0 && chain.id == chain_id);
+            match ours {
+                true => assert_eq!(read, Ok(receiver), "{}", vector.address),
+                false => assert!(
+                    read.is_err(),
+                    "{} read for chain {chain_id}",
+                    vector.address
+                ),
+            }
+        }
+    }
+    for vector in &vectors.refused_addresses {
+        for chain_id in EVM_CHAINS {
+            assert!(
+                Receiver::from_address(&vector.address, chain_id).is_err(),
+                "an address with {} was read",
+                vector.why
+            );
+        }
     }
 }
 

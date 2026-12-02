@@ -26,6 +26,26 @@ pub struct Terms {
     pub railgun_sends: Option<RailgunSendTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deposits: Option<DepositTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout_to: Option<PayoutToTerms>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayoutToTerms {
+    #[serde(with = "decimal")]
+    pub fee: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_expires_at: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotedFee {
+    pub relayer: Address,
+    #[serde(with = "decimal")]
+    pub fee: u128,
+    pub expires_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,6 +113,26 @@ pub struct Claim {
     pub terms: crate::Terms,
     pub secret: B256,
     pub payout: Payout,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimTo {
+    pub swap_id: B256,
+    pub terms: crate::Terms,
+    pub secret: B256,
+    pub payout: PayoutTo,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PayoutTo {
+    pub swap_id: B256,
+    pub terms: crate::Terms,
+    pub to: Address,
+    #[serde(with = "decimal")]
+    pub fee: u128,
+    pub signature: FixedBytes<65>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -195,6 +235,21 @@ impl Terms {
             self.late_window,
             windows,
         )
+    }
+
+    pub fn quoted_fee(&self, to_account: bool) -> Option<QuotedFee> {
+        let (fee, expires_at) = match to_account {
+            true => {
+                let offered = self.payout_to.as_ref()?;
+                (offered.fee, offered.fee_expires_at)
+            }
+            false => (self.fee, self.fee_expires_at),
+        };
+        Some(QuotedFee {
+            relayer: self.relayer,
+            fee,
+            expires_at: expires_at?,
+        })
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use zecswap_sim::hunt::{Hunt, Kind, Told, folder, seated, spread};
@@ -25,6 +26,7 @@ fn regressions(list: &str) -> Vec<u64> {
 }
 
 fn hold<P: Debug + Send, E: Debug + Send>(seeds: &[u64], run: fn(u64) -> Report<P, E>) {
+    assert!(!seeds.is_empty(), "no simulation seeds selected");
     let mut failed = Vec::new();
     spread(seeds, run, |report| {
         if !report.failures.is_empty() {
@@ -77,23 +79,26 @@ where
     });
 }
 
-fn replays<P: Debug + Send, E: Debug + Send>(
+fn replays<P: Debug + Send, E: Debug + Send + PartialEq>(
     run: fn(u64) -> Report<P, E>,
     some: impl IntoIterator<Item = u64>,
 ) {
     let twice = |seed| (run(seed), run(seed));
-    spread(
-        &seeds("ZECSWAP_SIM_REPLAY", some),
-        twice,
-        |(first, second)| {
-            let seed = first.seed;
-            assert_eq!(first.trace, second.trace, "seed {seed} ran two ways");
-            assert_eq!(
-                first.failures, second.failures,
-                "seed {seed} judged two ways"
-            );
-        },
-    );
+    let selected = seeds("ZECSWAP_SIM_REPLAY", some);
+    assert!(!selected.is_empty(), "no replay seeds selected");
+    spread(&selected, twice, |(first, second)| {
+        let seed = first.seed;
+        assert_eq!(first.trace, second.trace, "seed {seed} ran two ways");
+        assert_eq!(
+            first.failures, second.failures,
+            "seed {seed} judged two ways"
+        );
+        assert_eq!(first.ended, second.ended, "seed {seed} ended two ways");
+        assert_eq!(
+            first.stage, second.stage,
+            "seed {seed} left two chain stages"
+        );
+    });
 }
 
 fn asked(all: &[u64]) -> Vec<(Kind, Vec<u64>)> {
@@ -361,6 +366,8 @@ fn a_relayer_asked_nothing_wrong_serves_each_request() {
 fn overlapping_relayer_requests_settle_once() {
     let schedules = seeds("ZECSWAP_SIM_SEEDS", 0..24);
     assert!(!schedules.is_empty(), "no relayer schedules selected");
+    let mut orders = BTreeSet::new();
+    let mut concurrent = BTreeSet::new();
     spread(
         &schedules,
         |seed| guards::run_with(seed, guards::Plan::overlapping(seed)),
@@ -374,8 +381,78 @@ fn overlapping_relayer_requests_settle_once() {
                 "{}",
                 report.story()
             );
+            let seed = report.seed;
+            let traffic = &ended.traffic;
+            let duplicates: Vec<_> = report
+                .plan
+                .requests
+                .iter()
+                .enumerate()
+                .filter_map(|(number, request)| request.twice.then_some(number))
+                .collect();
+            let copies = !duplicates.is_empty();
+            let restart = !report.plan.crashes.is_empty();
+            let mut expected: Vec<_> = report.plan.requests.iter().enumerate().collect();
+            expected.sort_by_key(|(_, request)| request.at);
+            let expected: Vec<_> = expected.iter().map(|(number, _)| *number).collect();
+            let order: Vec<_> = traffic.arrivals.iter().map(|(number, _)| *number).collect();
+            assert_eq!(order, expected, "handler arrival order in seed {seed}");
+            assert_eq!(
+                order.len(),
+                3,
+                "both valid requests and the refusal must arrive"
+            );
+            let first = traffic.arrivals[0].1;
+            let last = traffic.arrivals[2].1;
+            assert!(
+                last - first <= 2,
+                "requests missed their two-second burst in seed {seed}"
+            );
+            let mut delivered = traffic.duplicate_deliveries.clone();
+            delivered.sort_unstable();
+            assert_eq!(delivered, duplicates, "extra deliveries in seed {seed}");
+            if copies {
+                assert!(
+                    traffic.overlapping.iter().any(|(a, b)| a == b),
+                    "no duplicate was in flight in seed {seed}"
+                );
+            }
+            assert_eq!(
+                traffic.lifetimes.len(),
+                1 + report.plan.crashes.len(),
+                "relayer lifetimes in seed {seed}"
+            );
+            if restart {
+                let stopped = traffic.lifetimes[0].1.expect("first relayer stopped");
+                assert!(
+                    (first..=last).contains(&stopped) && traffic.lifetimes[1].0 > stopped,
+                    "restart missed the burst in seed {seed}"
+                );
+            }
+            orders.insert((copies, restart, order));
+            if traffic.overlapping.contains(&(0, 1)) {
+                concurrent.insert((copies, restart));
+            }
         },
     );
+    if schedules
+        .iter()
+        .map(|s| s % 24)
+        .collect::<BTreeSet<_>>()
+        .len()
+        == 24
+    {
+        assert_eq!(
+            orders.len(),
+            24,
+            "each fault combination must exercise all six arrival orders"
+        );
+        assert_eq!(
+            concurrent.len(),
+            4,
+            "the two valid handlers must overlap under each fault combination"
+        );
+    }
 }
 
 #[test]

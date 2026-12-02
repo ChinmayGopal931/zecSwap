@@ -4,6 +4,7 @@ mod events;
 pub mod funding;
 pub mod judge;
 mod meter;
+mod payouts;
 pub mod railgun;
 pub use events::{SwapEvent, SwapEventKind};
 pub use meter::{RpcMeter, RpcReport, RpcUsage, endpoint, log_usage};
@@ -91,6 +92,7 @@ sol! {
         event MarkedReady(bytes32 indexed id);
         event Claimed(bytes32 indexed id, uint256 userSecret);
         event PaidOut(bytes32 indexed id, address relayer, uint256 fee);
+        event PaidTo(bytes32 indexed id, address indexed to, address relayer, uint256 fee);
         event Rescued(bytes32 indexed id, address relayer, uint256 fee);
         event Refunded(bytes32 indexed id, uint256 makerSecret);
         struct Swap {
@@ -120,6 +122,7 @@ sol! {
         function MIN_WINDOW() external view returns (uint256);
         function LATE_WINDOW() external view returns (uint256);
         function RAILGUN() external view returns (address);
+        function VAULT_LOGIC() external view returns (address);
     }
 
     #[sol(rpc)]
@@ -206,10 +209,34 @@ fn paid_to(
     logs: &[alloy::rpc::types::Log],
     input: Option<&[u8]>,
 ) -> U256 {
+    let escrow_events = || {
+        logs.iter()
+            .filter(|log| log.address() == escrow)
+            .filter_map(|log| match log.topics().first() {
+                Some(&IZecSwap::PaidOut::SIGNATURE_HASH) => {
+                    IZecSwap::PaidOut::decode_log_data(log.data())
+                        .ok()
+                        .map(|paid| (paid.relayer, paid.fee, false))
+                }
+                Some(&IZecSwap::PaidTo::SIGNATURE_HASH) => {
+                    IZecSwap::PaidTo::decode_log_data(log.data())
+                        .ok()
+                        .map(|paid| (paid.relayer, paid.fee, paid.to == sender))
+                }
+                Some(&IZecSwap::Rescued::SIGNATURE_HASH) => {
+                    IZecSwap::Rescued::decode_log_data(log.data())
+                        .ok()
+                        .map(|rescued| (rescued.relayer, rescued.fee, false))
+                }
+                _ => None,
+            })
+    };
+    let paid_itself = escrow_events().any(|(.., to_sender)| to_sender);
     let transferred = logs
         .iter()
         .filter(|log| {
-            log.address() == token
+            !paid_itself
+                && log.address() == token
                 && log.topics().first() == Some(&IErc20::Transfer::SIGNATURE_HASH)
         })
         .filter_map(|log| IErc20::Transfer::decode_log_data(log.data()).ok())
@@ -217,24 +244,9 @@ fn paid_to(
         .fold(U256::ZERO, |total, transfer| {
             total.saturating_add(transfer.value)
         });
-    let escrow_fees = logs
-        .iter()
-        .filter(|log| log.address() == escrow)
-        .filter_map(|log| match log.topics().first() {
-            Some(&IZecSwap::PaidOut::SIGNATURE_HASH) => {
-                IZecSwap::PaidOut::decode_log_data(log.data())
-                    .ok()
-                    .map(|paid| (paid.relayer, paid.fee))
-            }
-            Some(&IZecSwap::Rescued::SIGNATURE_HASH) => {
-                IZecSwap::Rescued::decode_log_data(log.data())
-                    .ok()
-                    .map(|rescued| (rescued.relayer, rescued.fee))
-            }
-            _ => None,
-        })
-        .filter(|(relayer, _)| *relayer == sender)
-        .fold(U256::ZERO, |total, (_, fee)| total.saturating_add(fee));
+    let escrow_fees = escrow_events()
+        .filter(|(relayer, ..)| *relayer == sender)
+        .fold(U256::ZERO, |total, (_, fee, _)| total.saturating_add(fee));
     let relayed = input
         .and_then(|input| railgun::IRelayAdapt::relayCall::abi_decode(input).ok())
         .map_or(U256::ZERO, |relay| {
@@ -426,22 +438,26 @@ pub fn reverse_funding_calls(
     }
     .abi_encode();
     let open = IZecSwap::openReverseCall {
-        terms: ReverseOpenWords {
-            maker: terms.maker.into(),
-            user: terms.user.into(),
-            token: terms.token.into(),
-            amount: terms.amount,
-            makerKey: share_words(&terms.maker_share),
-            userKey: share_words(&terms.user_share),
-            t0: terms.t0,
-            t1: terms.t1,
-            refundNote: terms.refund_note.into(),
-            deadline: terms.deadline,
-        },
+        terms: reverse_open_words(terms),
         signature: signature.to_vec().into(),
     }
     .abi_encode();
     [(terms.token.into(), approve), (contract, open)]
+}
+
+fn reverse_open_words(terms: &ReverseOpen) -> ReverseOpenWords {
+    ReverseOpenWords {
+        maker: terms.maker.into(),
+        user: terms.user.into(),
+        token: terms.token.into(),
+        amount: terms.amount,
+        makerKey: share_words(&terms.maker_share),
+        userKey: share_words(&terms.user_share),
+        t0: terms.t0,
+        t1: terms.t1,
+        refundNote: terms.refund_note.into(),
+        deadline: terms.deadline,
+    }
 }
 
 pub struct Settlement {
@@ -983,6 +999,14 @@ impl Settlement {
             .copied()
     }
 
+    pub async fn vault_logic(&self) -> Result<Address, Error> {
+        self.contract
+            .VAULT_LOGIC()
+            .call()
+            .await
+            .map_err(Error::contract)
+    }
+
     pub async fn railgun_accepts(&self, token: Address) -> Result<bool, Error> {
         let railgun = self.railgun().await?;
         if railgun.is_zero() {
@@ -1328,6 +1352,25 @@ impl Settlement {
             .reveal(call, id, terms, Reveal::Refund)
             .await?
             .transaction_hash)
+    }
+
+    pub async fn fund_reverse(
+        &self,
+        terms: &ReverseOpen,
+        signature: &[u8; 65],
+    ) -> Result<B256, Error> {
+        let erc20 = IErc20::new(terms.token.into(), &self.provider);
+        self.submit(erc20.approve(self.contract(), U256::from(terms.amount)))
+            .await?;
+        let call = self
+            .contract
+            .openReverse(reverse_open_words(terms), signature.to_vec().into());
+        Ok(self.submit(call).await?.transaction_hash)
+    }
+
+    pub async fn send_call(&self, to: Address, data: Vec<u8>) -> Result<B256, Error> {
+        let call = CallBuilder::new_raw(&self.provider, data.into()).to(to);
+        Ok(self.submit(call).await?.transaction_hash)
     }
 
     pub async fn add_inventory(&self, token: Address, amount: u128) -> Result<(), Error> {

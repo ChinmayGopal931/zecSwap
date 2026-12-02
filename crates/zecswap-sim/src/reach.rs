@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::hunt::signature;
 use crate::maker::{Fee, Mood, REVERSE_T0_TO_T1, REVERSE_TO_T0, ReverseMood, TO_T0};
-use crate::relayer::{ReverseService, Service};
+use crate::relayer::{Pricing, ReverseService, Service};
 use crate::run::Report;
 use crate::seed::Seed;
 use crate::wallet::End;
@@ -114,12 +114,27 @@ const FORWARD: &[Situation<Forward>] = &[
     ("open fee: payable outside Orchard", |r| {
         matches!(r.plan.fee, Fee::Transparent(_))
     }),
-    ("route: Railgun", |r| r.plan.railgun),
-    ("route: an account", |r| !r.plan.railgun),
+    ("route: Railgun", |r| r.plan.relayer && !r.plan.to_account),
+    ("route: an account", |r| !r.plan.relayer),
+    ("route: an account, through the relayer", |r| {
+        r.plan.to_account
+    }),
     ("reveals sent privately", |r| r.plan.private),
     ("reveals sent publicly", |r| !r.plan.private),
     ("relayer skips payouts", |r| {
         r.plan.service == Service::SkipsPayouts
+    }),
+    ("relayer pays out to no account", |r| {
+        r.plan.service == Service::PaysNoAccount
+    }),
+    ("wallet killed as its payout landed", |r| {
+        has(r, "killed as its payout landed")
+    }),
+    ("relayer's fee rises for good", |r| {
+        matches!(r.plan.pricing, Pricing::Rises(_))
+    }),
+    ("relayer's fee spikes over the cap", |r| {
+        matches!(r.plan.pricing, Pricing::Spikes(..))
     }),
     ("with Multicall3", |r| r.plan.multicall),
     ("without Multicall3", |r| !r.plan.multicall),
@@ -1193,9 +1208,27 @@ fn cli_kind(report: &Cli) -> u64 {
     Seed(report.seed).below("cli-kind", 0, 100)
 }
 
+fn reversing(report: &Cli, how: fn(&cli::Reversing) -> bool) -> bool {
+    report.plan.reverse.as_ref().is_some_and(how)
+}
+
+fn reversed(report: &Cli, how: fn(&cli::Reversal) -> bool) -> bool {
+    let ended = report.ended.as_ref();
+    ended
+        .and_then(|ended| ended.reversed.as_ref())
+        .is_some_and(how)
+}
+
 fn finishes(report: &Cli, how: fn(&cli::Finish) -> bool) -> bool {
     let swaps = report.ended.as_ref().map(|ended| ended.swaps.iter());
     swaps.is_some_and(|mut swaps| swaps.any(how))
+}
+
+fn paid_elsewhere(report: &Cli) -> bool {
+    matches!(
+        report.plan.to,
+        Some(cli::Elsewhere::Always | cli::Elsewhere::First | cli::Elsewhere::Mistyped(_))
+    ) && finishes(report, |end| matches!(end, cli::Finish::Paid(_)))
 }
 
 fn aimed(report: &Cli, how: fn(&cli::Aim) -> bool) -> bool {
@@ -1268,6 +1301,120 @@ const CLI: &[Situation<Cli>] = &[
     ("two swaps in one directory", |r| r.plan.swaps > 1),
     ("a swap.json of another version", |r| r.plan.stale),
     ("deposit commands too", |r| r.plan.deposits.is_some()),
+    ("reverse: an honest maker", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::Honest)
+    }),
+    ("reverse: a maker that never pays in", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::NeverDeposits)
+    }),
+    ("reverse: a maker that pays in short", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::DepositsLess)
+    }),
+    ("reverse: a maker that pays in late", |r| {
+        reversing(r, |reverse| {
+            matches!(reverse.mood, ReverseMood::DepositsLate(_))
+        })
+    }),
+    ("reverse: a maker that never claims", |r| {
+        reversing(r, |reverse| reverse.mood == ReverseMood::NeverClaims)
+    }),
+    ("reverse: a maker that claims late", |r| {
+        reversing(r, |reverse| {
+            matches!(reverse.mood, ReverseMood::ClaimsLate(_))
+        })
+    }),
+    ("reverse: funded from the person's account", |r| {
+        reversing(r, |reverse| reverse.funded == cli::Funded::Key)
+    }),
+    (
+        "reverse: funded by another wallet from the printed calls",
+        |r| reversing(r, |reverse| matches!(reverse.funded, cli::Funded::Calls(_))),
+    ),
+    ("reverse: the USDC asked back", |r| {
+        reversing(r, |reverse| reverse.refund_at.is_some())
+    }),
+    ("reverse: the ZEC received", |r| {
+        reversed(r, |end| matches!(end, cli::Reversal::Received(_)))
+    }),
+    ("reverse: refunded", |r| {
+        reversed(r, |end| *end == cli::Reversal::Refunded)
+    }),
+    ("reverse: given up unfunded", |r| {
+        reversed(r, |end| *end == cli::Reversal::Abandoned)
+    }),
+    ("reverse: killed around its ready", |r| {
+        has(r, "the cli was killed before Reverse(Ready)")
+            || has(r, "the cli was killed after Reverse(Ready)")
+    }),
+    ("reverse: killed around its refund", |r| {
+        has(r, "the cli was killed before Reverse(Refund)")
+            || has(r, "the cli was killed after Reverse(Refund)")
+    }),
+    ("restored from the words into an empty folder", |r| {
+        has(r, "the restored wallet has its own account")
+    }),
+    ("reverse: a refund typed in another terminal", |r| {
+        has(r, "in another terminal")
+    }),
+    ("reverse: the refund beside it held off by the lock", |r| {
+        has(r, "beside it failed: another zecswap-cli command")
+    }),
+    ("reverse: killed around receiving the ZEC", |r| {
+        has(r, "the cli was killed before Reverse(ReceiveOut)")
+            || has(r, "the cli was killed after Reverse(Receive)")
+    }),
+    ("--to: a swap paid another account", |r| {
+        !r.plan.railgun && paid_elsewhere(r)
+    }),
+    ("--to: a swap paid another Railgun wallet", |r| {
+        r.plan.railgun && paid_elsewhere(r)
+    }),
+    (
+        "--to: a recipient named after the swap began, refused",
+        |r| has(r, "the person finishes the swap under way first"),
+    ),
+    ("--relayer left off a swap begun with it, refused", |r| {
+        has(r, "`swap without --relayer` was refused")
+    }),
+    ("--relayer given to a swap begun without it, refused", |r| {
+        has(r, "`swap --relayer` was refused")
+    }),
+    ("another account's key for a swap under way, refused", |r| {
+        has(r, "`swap as another account` was refused")
+    }),
+    (
+        "--max-fee: a capped swap typed again without it refused a fee over its cap",
+        |r| r.plan.capped && has(r, "`swap` failed: the relayer asks a fee of"),
+    ),
+    ("--to: named for the first of two swaps only", |r| {
+        r.plan.to == Some(cli::Elsewhere::Once)
+    }),
+    ("--to: a mistyped recipient first", |r| {
+        matches!(r.plan.to, Some(cli::Elsewhere::Mistyped(_)))
+    }),
+    ("reverse --to: the ZEC sent to another wallet", |r| {
+        reversing(r, |reverse| {
+            matches!(
+                reverse.to,
+                Some(cli::Elsewhere::Always | cli::Elsewhere::First | cli::Elsewhere::Mistyped(_))
+            )
+        }) && reversed(r, |end| matches!(end, cli::Reversal::Received(_)))
+    }),
+    (
+        "reverse --to: a recipient named after the swap began, refused",
+        |r| has(r, "the person finishes the reverse swap under way first"),
+    ),
+    ("reverse --to: a mistyped address first", |r| {
+        reversing(r, |reverse| {
+            matches!(reverse.to, Some(cli::Elsewhere::Mistyped(_)))
+        })
+    }),
+    ("reverse: the receiving sweep's broadcast refused", |r| {
+        has(
+            r,
+            "lightwalletd refused the broadcast of Reverse(ReceiveOut)",
+        )
+    }),
     ("calm, no kills", |r| cli_kind(r) < 20),
     ("calm, kills alone", |r| (20..40).contains(&cli_kind(r))),
     ("checked against the same seed unkilled", |r| {

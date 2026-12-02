@@ -19,7 +19,7 @@ use crate::net::{Line, Net};
 use crate::node::{Node, Published, SLOT, Weather};
 use crate::panics;
 pub use crate::relayer::ReverseService;
-use crate::relayer::{Errand, FEE, Relayer, ReverseRelayer, ReverseRelayerDoor, Service};
+use crate::relayer::{Errand, FEE, Pricing, Relayer, ReverseRelayer, ReverseRelayerDoor, Service};
 use crate::run::{Report, SETTLE, connect, lives, notes, paused, shielded_to, ticks, zcash_blocks};
 use crate::seed::Seed;
 use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, Shares, Skewed, UNIT, key};
@@ -290,13 +290,14 @@ fn setup(seed: Seed, plan: &Plan, start: Instant) -> (Arc<World>, Operator) {
         seed,
         plan.mood,
         chain.clone(),
-        zcash.clone(),
+        Arc::new(zcash.clone()),
         connect(&node, &chain, "maker", maker_key, plan.private, &alarms),
     );
     let relayer = ReverseRelayer::new(
         plan.service,
         Relayer::new(
             Service::Honest,
+            Pricing::Fixed,
             chain.clone(),
             connect(&node, &chain, "relayer", relayer_key, plan.private, &alarms),
         ),
@@ -728,11 +729,18 @@ impl World {
                         saved.ended
                     ));
                 }
-                let (shielded, held) =
-                    shielded_to(&self.chain, &self.user_seed, index, terms.amount);
-                if !recorded.paid_out || !held {
+                if !recorded.paid_out
+                    || shielded_to(
+                        &self.chain,
+                        id,
+                        (&self.user_seed, &self.user_seed, 0),
+                        index,
+                        terms.amount,
+                    )
+                    .is_none()
+                {
                     fail(format!(
-                        "the escrow was refunded and {shielded} never reached the user's refund note (paid out: {})",
+                        "the escrow was refunded without a verified shield to the user's refund note (paid out: {})",
                         recorded.paid_out
                     ));
                 }
