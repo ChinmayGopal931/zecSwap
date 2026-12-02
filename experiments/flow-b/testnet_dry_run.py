@@ -7,6 +7,7 @@
 import argparse
 import base64
 import json
+from pathlib import Path
 import subprocess
 
 import rlp
@@ -15,6 +16,7 @@ from eth_keys import keys
 from web3 import Web3
 
 from run_evm import AMOUNT, BENCH, CRYPTO, read_reply
+from full_order import read_seal, sign_claim
 
 
 SEPOLIA = 11155111
@@ -34,7 +36,7 @@ def display_hash(wire_hash):
     return base64.b64decode(wire_hash, validate=True)[::-1].hex()
 
 
-def confirmed_transaction(height, txid):
+def confirmed_transaction(height, txid, require_ironwood=True):
     info = lightwallet("GetLightdInfo", {})
     if info["chainName"] != "test" or int(info["blockHeight"]) < height + 1:
         raise ValueError("expected a testnet transaction with at least two confirmations")
@@ -43,13 +45,17 @@ def confirmed_transaction(height, txid):
     if (int(block["height"]), int(child["height"]), child["prevHash"]) != (height, height + 1, block["hash"]):
         raise ValueError("expected consecutive blocks on Zcash testnet")
     tx = next((tx for tx in block.get("vtx", []) if display_hash(tx["txid"]) == txid), None)
-    if not tx or int(tx.get("index", 0)) == 0 or not tx.get("ironwoodActions"):
-        raise ValueError("the requested block does not contain the expected non-coinbase Ironwood transaction")
+    if not tx or int(tx.get("index", 0)) == 0:
+        raise ValueError("the requested block does not contain the expected non-coinbase transaction")
+    ironwood, orchard = len(tx.get("ironwoodActions", [])), len(tx.get("actions", []))
+    if (require_ironwood and not ironwood) or not (ironwood or orchard):
+        raise ValueError("missing shielded actions in the expected pool")
     raw = lightwallet("GetTransaction", {"hash": tx["txid"]})
     if int(raw["height"]) != height:
         raise ValueError("raw transaction and compact block disagree about inclusion height")
     return {"height": height, "txid": txid, "block_hash": display_hash(block["hash"]),
-            "second_block_hash": display_hash(child["hash"]), "actions": len(tx["ironwoodActions"]),
+            "second_block_hash": display_hash(child["hash"]), "actions": ironwood + orchard,
+            "ironwood_actions": ironwood, "orchard_actions": orchard,
             "raw_bytes": len(base64.b64decode(raw["data"], validate=True)),
             "block_timestamp_gap_seconds": int(child["time"]) - int(block["time"])}
 
@@ -68,7 +74,7 @@ def dry_actor(label):
     return Web3.to_checksum_address(Web3.keccak(text="flow-b/sepolia-simulation/" + label)[-20:])
 
 
-def simulate(w3, block_tag):
+def simulate(w3, block_tag, ciphertext=None, seal_report=None, claim_checkpoint=None):
     if w3.eth.chain_id != SEPOLIA:
         raise ValueError("the RPC must be on Sepolia")
     base = w3.eth.get_block(block_tag)
@@ -80,17 +86,26 @@ def simulate(w3, block_tag):
     digest = Web3.keccak(encode(["uint256", "address", "address", "uint256", "uint256", "uint256"],
                                 [SEPOLIA, escrow_at, maker, AMOUNT, deadline, order_domain]))
 
-    with subprocess.Popen([str(BENCH), "order"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as session:
-        try:
-            key = bytes.fromhex(read_reply(session)["compressed_credential"])
-            credential = keys.PublicKey.from_compressed_bytes(key).to_checksum_address()
-            bundle_bytes = read_reply(session, "verify")["wire_bytes"]
-            signed = read_reply(session, digest.hex())
-            if session.wait(timeout=10):
-                raise RuntimeError("Praxis fixture process failed")
-        finally:
-            if session.poll() is None:
-                session.terminate()
+    if ciphertext:
+        seal = read_seal(ciphertext, seal_report)
+        opened, signed = sign_claim(ciphertext, seal, digest, claim_checkpoint)
+        key = bytes.fromhex(seal["compressed_credential"])
+        crypto = {"profile": seal["profile"], "raw_ciphertext_bytes": opened["wire_bytes"],
+                  "encrypt_seconds": seal["encrypt_seconds"], "decrypt_seconds": opened["decrypt_seconds"],
+                  "decryption_setup_seconds": opened["setup_seconds"], "credential_verified": True,
+                  "full_size_proof_of_correct_encryption": False}
+    else:
+        with subprocess.Popen([str(BENCH), "order"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as session:
+            try:
+                key = bytes.fromhex(read_reply(session)["compressed_credential"])
+                crypto = {"profile": "reduced-zvp2", "proof_plus_ciphertext_bytes": read_reply(session, "verify")["wire_bytes"]}
+                signed = read_reply(session, digest.hex())
+                if session.wait(timeout=10):
+                    raise RuntimeError("Praxis fixture process failed")
+            finally:
+                if session.poll() is None:
+                    session.terminate()
+    credential = keys.PublicKey.from_compressed_bytes(key).to_checksum_address()
 
     def call(contract, address, method, args=(), sender=user):
         return {"from": sender, "to": address, "data": contract.encode_abi(method, args=list(args)),
@@ -141,7 +156,8 @@ def simulate(w3, block_tag):
     return {"method": "eth_simulateV1", "chain_id": SEPOLIA, "base_height": base.number,
             "base_hash": Web3.to_hex(base.hash), "claim_gas": int(settled[1]["gasUsed"], 16),
             "maker_credit_token_units": maker_balance, "token_decimals": 6, "escrow_remaining": remaining,
-            "synthetic_witness": True, "proof_plus_ciphertext_bytes": bundle_bytes}
+            "claim_calldata_bytes": len(bytes.fromhex(claims[1]["data"].removeprefix("0x"))),
+            "synthetic_witness": True, **crypto}
 
 
 def main():
@@ -150,11 +166,17 @@ def main():
     parser.add_argument("--zcash-txid", default="0c5b60f02fd856606692b20c368b980f306375f53d1696ac7fac25921378f70a")
     parser.add_argument("--sepolia-rpc", default=ETH_RPC)
     parser.add_argument("--sepolia-block", type=int)
+    parser.add_argument("--full-ciphertext", type=Path)
+    parser.add_argument("--seal-report", type=Path, help="JSON output from full_ciphertext seal")
+    parser.add_argument("--claim-checkpoint", type=Path, help="reuse a verified signature when retrying the same block")
     args = parser.parse_args()
+    if bool(args.full_ciphertext) != bool(args.seal_report) or (args.claim_checkpoint and not args.full_ciphertext):
+        parser.error("supply both --full-ciphertext and --seal-report for a full-ciphertext claim")
     zec = confirmed_transaction(args.zcash_height, args.zcash_txid)
     subprocess.run(["forge", "build", "--quiet"], cwd=CRYPTO, check=True)
     w3 = Web3(Web3.HTTPProvider(args.sepolia_rpc, request_kwargs={"timeout": 30}))
-    eth = simulate(w3, args.sepolia_block if args.sepolia_block is not None else "latest")
+    eth = simulate(w3, args.sepolia_block if args.sepolia_block is not None else "latest",
+                   args.full_ciphertext, args.seal_report, args.claim_checkpoint)
     print(json.dumps({"observed_zcash_testnet": zec, "simulated_sepolia": eth}, indent=2))
 
 

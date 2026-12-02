@@ -1,10 +1,80 @@
 # How long would Ethereum USDC → shielded ZEC take with Flow B?
 
-With Veylor's three Ethereum confirmations and two Zcash confirmations, the replay puts spendable ZEC at **83 seconds with warm Praxis and 190 seconds with Veylor**. Comparing both at each of the same 2,000 start times, the median saving was **103 seconds**. Both sides reached their respective confirmation depths 74 seconds earlier at the median paired start. A user of the existing bridge reported 5–6 minutes end to end. This experiment measures local components and models block waits. The live duration of Flow B remains unknown.
+In one funded testnet order at 100 Mbps, the customer's shielded TAZ became spendable **14 min 19 s** after submitting Ethereum funding. The maker's Sepolia claim reached three confirmations after **32 min 48 s**. Full-size ciphertext generation took another **12 min 19 s** before funding. The existing bridge's user-reported time is 5–6 minutes. [Funded trial measurements and transaction receipts](full-testnet-result.json)
+
+The 4.61 MiB bundle exercises the Flow B wrapper with reduced parameters. The full BN254 configuration in Sovright's implementation produces 8,483,999,110 bytes (7.90 GiB) **per order**. The reduced replay's 83-second result assumes zero download time and cannot predict a full-size swap. [Praxis paper](https://eprint.iacr.org/2026/2971) · [Implementation parameter sets](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/README.md#L137)
 
 The current flow funds an Ethereum escrow, pays ZEC to a joint address, gets a wallet-signed Ethereum `Ready`, waits four more Ethereum blocks, claims USDC and then sweeps ZEC home. Flow B pays the wallet's own shielded address immediately after the maker verifies the funded escrow and the bundle. The customer can spend the payment at their usual Zcash depth while the maker gathers evidence and claims USDC. [Veylor reverse protocol](../../docs/reverse-flow.md) · [Wallet confirmation policy](https://github.com/ChinmayGopal931/veylor/blob/9051e19eae32ea67bf4994162803e73bb67e3ebb/rust/src/wallet/private_usd/deployment.rs#L342) · [Sovright Flow B proposal](https://github.com/sovright/zcash-praxis/issues/1)
 
-## Timing replay
+## Full-size public testnet experiment
+
+The full-size runner encrypts a fresh secp256k1 claim key with randomized Praxis under `Params::main_bn254()`. It checks the canonical ciphertext length, opens the ciphertext with the research fixture witness, verifies that the recovered key matches the funded order and signs the Ethereum contract's claim digest. The bounded upstream `ZVP2` wrapper cannot yet produce its pre-payment proof at this size. The native full-size fixture models a pairing calculation with a known witness. A recipient wallet can check its own real note, but that check still runs outside the encryption condition. [Upstream wrapper scope](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/README.md#L308) · [Upstream fixture](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/crates/praxis-ironwood/src/groth16_2chain.rs#L481)
+
+The funded runner deploys a six-decimal test token and an escrow on Sepolia. After funding is included, a sender and receiver stream the full ciphertext over HTTP at 100 decimal Mbps on loopback, independently hash every byte and check the hashes agree. The receiver discards the download to avoid a second 7.90 GiB disk copy. Decryption uses the identical file on disk. Once delivery completes and the funding has three confirmations, the maker broadcasts 0.01 TAZ. The separate recipient wallet scans for the exact transaction and amount, and checks spendability at two Zcash confirmations. Only then does the driver use the fixture witness. Ethereum receives a signature and pays the maker 100 test dollars. [Wallet](../../crates/zecswap-cli/examples/flow_b_testnet_wallet.rs) · [Funded runner](testnet_live.py)
+
+On December 2, 2026, a fresh order on an Apple M1 Pro with 16 GiB RAM used eight Rayon threads for release-mode Praxis. The Zcash wallet helper used the Rust dev profile. The funding clock starts after token and escrow deployment, minting, approval and ciphertext generation. It includes waiting for funding inclusion, the full transfer, preparing and broadcasting the shielded payment, and wallet scanning. [Sepolia funding](https://eth-sepolia.blockscout.com/tx/0xf14069a6eabebdf8fd3d3b2eb284dfbfb0a361e92d22dcedea323b2d82b240a5)
+
+| Measurement | Wall time |
+|---|---:|
+| Set up the full encryption parameters | 18.34 s |
+| Encrypt the credential and write the complete file | 739.28 s |
+| Transfer 8,483,999,110 bytes at 100 Mbps | 678.74 s |
+| Start of Zcash broadcast to wallet spendability at two confirmations | 92.15 s |
+| Sepolia funding submission to wallet spendability | 859.05 s |
+| Set up decryption, then recover and check the credential | 15.08 s + 1,061.26 s |
+| Sepolia claim submission to three confirmations | 30.10 s |
+| Sepolia funding submission to both confirmation targets | 1,968.41 s |
+
+The recipient wallet decrypted the 1,000,000-zat payment in block 4,688,970 and showed it spendable at height 4,688,971. The transaction was 9,166 bytes and cost 10,000 zat. Sepolia executed a 100-byte signature claim for 153,909 gas and credited the maker 100 test dollars. Resuming the completed order reused the original payment and claim. [Zcash transaction](https://api.testnet.cipherscan.app/api/tx/7db5be9ee0845e38caf64c81496e9917be174c02196665362c3f76d41dbb0845) · [Sepolia claim](https://eth-sepolia.blockscout.com/tx/0x0b31d31dc4cbe60c095a46e76fd04d6da5e2a030c5105a25426876de092c8a74)
+
+A second transfer of the same file after settlement took **67.88 s at 1 Gbps** on loopback. The SHA-256 matched the 100 Mbps trial. This second measurement covers transfer alone.
+
+To reproduce the off-chain work for one new order, build the release binary and reserve space for one 8.5 GB artifact. Transferring this file takes about 11 min 19 s at a sustained 100 Mbps. `open` prints timing and credential verification results. Its optional stdin accepts a single hex claim digest.
+
+```sh
+out=$(mktemp -d)
+export RAYON_NUM_THREADS=8
+cargo +stable build --release --locked --manifest-path experiments/flow-b/crypto/Cargo.toml
+core=experiments/flow-b/crypto/target/release/full_ciphertext
+"$core" seal "$out/order.zcpx" > "$out/seal.json"
+python3 experiments/flow-b/transfer_ciphertext.py "$out/order.zcpx" --mbps 100
+"$core" open "$out/order.zcpx" "$(jq -r .compressed_credential "$out/seal.json")" < /dev/null
+```
+
+The public dry-run command below accepts `--full-ciphertext FILE --seal-report FILE`. For a funded trial, initialize two fresh testnet Zcash wallets and a dedicated Sepolia gas account in a private directory. Each order uses its own state directory and encrypted credential.
+
+```sh
+mkdir -p "$HOME/.local/share/veylor/flow-b-testnet"
+state=$(mktemp -d "$HOME/.local/share/veylor/flow-b-testnet/order.XXXXXXXX")
+cargo build --locked -p zecswap-cli --bin zecswap-cli --example flow_b_testnet_wallet
+for role in zec-maker zec-user; do
+  target/debug/zecswap-cli --network testnet --data-dir "$state/$role" init
+done
+uv run --with web3==7.6.0 python - "$state" <<'PY'
+from eth_account import Account
+from pathlib import Path
+import os, sys
+os.umask(0o077)
+folder, account = Path(sys.argv[1]), Account.create()
+with (folder / "sepolia-faucet-only.key").open("xb") as key:
+    key.write(account.key)
+with (folder / "sepolia.address").open("x") as address:
+    address.write(account.address + "\n")
+print(account.address)
+PY
+```
+
+Fund the first shielded address with 0.02 TAZ and the Sepolia address with 0.002 Sepolia ETH at this trial's gas budget. The second shielded address receives the measured payment. Check readiness before broadcasting. Reusing the same state resumes the same order and preserves its original timestamps and transactions.
+
+```sh
+uv run --script experiments/flow-b/testnet_live.py --state "$state" \
+  --wallet-binary target/debug/examples/flow_b_testnet_wallet
+uv run --script experiments/flow-b/testnet_live.py --state "$state" \
+  --wallet-binary target/debug/examples/flow_b_testnet_wallet \
+  --ciphertext "$out/order.zcpx" --seal-report "$out/seal.json" --broadcast
+```
+
+## Reduced-parameter timing replay
 
 Seconds from the start of funding preparation. Each p95 is the time by which 95% of sampled starts reached the milestone. Paired savings compare matching starts before taking the median.
 
@@ -34,7 +104,7 @@ The warm profile charges 8.52 s to build the bundle before funding, 0.70 s for t
 
 **The refund test exposes a different recovery outcome.** Both local escrows rejected early refunds, invalid claims, and repeat settlement. When the claim missed expiry, the refund returned the USDC to the depositor. Once direct ZEC has reached the user's own wallet, that refund leaves the maker out the ZEC. Veylor's joint-note design gives the maker a recovery path when the reverse escrow refunds. [Existing refund protocol](../../docs/reverse-flow.md) · [Local measurements and receipts](measurements.json)
 
-## Public testnet dry run
+## Reduced-parameter public testnet dry run
 
 On December 2, 2026, the runner read an existing Ironwood transaction from Zcash testnet at height 4,688,845, retrieved its raw bytes and checked that the next block referenced its inclusion block. The two block timestamps were 47 seconds apart. A public observer sees the transaction and its shielded actions. Verifying the intended recipient and amount requires additional payment evidence.
 
@@ -46,7 +116,7 @@ With the release benchmark built as below, replay this test using `grpcurl`, Fou
 uv run --script experiments/flow-b/testnet_dry_run.py --sepolia-block 12258467
 ```
 
-To measure a new swap's elapsed time, both parties would use faucet-funded wallets, transfer the per-order bundle between separate clients and broadcast the funding, shielded payment and claim. The funded trial can measure transfer, inclusion and confirmation time. A trial of trustless settlement also requires a witness derived from this order's payment to the correct shielded address for the agreed amount on the confirmed Zcash chain. The pinned Flow B prototype supplies a synthetic witness and limits bundled ciphertexts to 256 MiB. [Witness construction](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/crates/praxis-ironwood/src/solana_alpenglow.rs#L1274) · [Upstream scope](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/README.md#L308)
+The funded experiment above measures a newly created order and its own shielded payment. Trustless settlement also requires a witness derived from this order's payment to the correct shielded address for the agreed amount on the confirmed Zcash chain. [Witness construction in the prototype](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/crates/praxis-ironwood/src/solana_alpenglow.rs#L1274)
 
 ## Reproduce
 
