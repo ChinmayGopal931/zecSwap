@@ -40,7 +40,7 @@ contract FlowBLocalEscrow {
         uint256[3] memory order,
         uint256[24] memory verifyingKey
     ) {
-        require(block.chainid == 31337 && deadline > block.timestamp && value != 0);
+        require((block.chainid == 31337 || block.chainid == 11155111) && deadline > block.timestamp && value != 0);
         require(beneficiary != address(0) && publisher != address(0));
         require(order[0] < SCALAR && order[1] < SCALAR && order[2] < SCALAR);
         token = asset;

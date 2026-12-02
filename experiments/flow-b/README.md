@@ -34,6 +34,20 @@ The warm profile charges 8.52 s to build the bundle before funding, 0.70 s for t
 
 **The refund test exposes a different recovery outcome.** Both local escrows rejected early refunds, invalid claims, and repeat settlement. When the claim missed expiry, the refund returned the USDC to the depositor. Once direct ZEC has reached the user's own wallet, that refund leaves the maker out the ZEC. Veylor's joint-note design gives the maker a recovery path when the reverse escrow refunds. [Existing refund protocol](../../docs/reverse-flow.md) · [Local measurements and receipts](measurements.json)
 
+## Public testnet dry run
+
+On December 2, 2026, the runner read an existing Ironwood transaction from Zcash testnet at height 4,688,845, retrieved its raw bytes and checked that the next block referenced its inclusion block. The two block timestamps were 47 seconds apart. A public observer sees the transaction and its shielded actions. Verifying the intended recipient and amount requires additional payment evidence.
+
+A public Sepolia node executed the PoC with `eth_simulateV1` against block 12,258,467. In virtual blocks it created the test token and escrow, funded the order, and checked the signature made using the reduced Praxis fixture. The maker received 100 test tokens in simulated state, the escrow balance reached zero and the claim used 153,926 gas. The node discarded these changes. The Zcash observation and Sepolia signature exercise independent parts of the flow. The signature still uses the witness constructed with the demo bundle. [Recorded result](testnet-result.json) · [Runner](testnet_dry_run.py) · [Ethereum simulation RPC](https://geth.ethereum.org/docs/interacting-with-geth/rpc/ns-eth#eth-simulatev1)
+
+With the release benchmark built as below, replay this test using `grpcurl`, Foundry and uv. Omitting `--sepolia-block` selects the latest Sepolia block. Supply `--zcash-height` and `--zcash-txid` to inspect a different confirmed Ironwood transaction.
+
+```sh
+uv run --script experiments/flow-b/testnet_dry_run.py --sepolia-block 12258467
+```
+
+To measure a new swap's elapsed time, both parties would use faucet-funded wallets, transfer the per-order bundle between separate clients and broadcast the funding, shielded payment and claim. The funded trial can measure transfer, inclusion and confirmation time. A trial of trustless settlement also requires a witness derived from this order's payment to the correct shielded address for the agreed amount on the confirmed Zcash chain. The pinned Flow B prototype supplies a synthetic witness and limits bundled ciphertexts to 256 MiB. [Witness construction](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/crates/praxis-ironwood/src/solana_alpenglow.rs#L1274) · [Upstream scope](https://github.com/sovright/zcash-praxis/blob/22f9cf2b0835ccd618b40782d621ee35e5f0fa08/README.md#L308)
+
 ## Reproduce
 
 From the repository root, run the replay offline with Python 3.9+.
