@@ -35,6 +35,7 @@ pub const OPEN_FEE_MARGIN: u64 = 60;
 pub struct Quoted {
     pub index: u32,
     pub quote: Quote,
+    pub relayer_fee: Option<QuotedFee>,
 }
 
 impl Quoted {
@@ -193,6 +194,13 @@ impl User {
         self
     }
 
+    pub fn with_max_fee(mut self, cap: u128) -> Self {
+        if let Route::Relayer { max_fee, .. } = &mut self.route {
+            *max_fee = cap;
+        }
+        self
+    }
+
     pub fn paying(mut self, to: PayTo) -> Result<Self> {
         if let (Route::Account, PayTo::Railgun(_)) = (&self.route, to) {
             bail!("a payout into another Railgun wallet goes through a relayer");
@@ -245,20 +253,29 @@ impl User {
                 .contains(&to),
                 "the contract never pays {to}: it is the zero address, or ZecSwap's, the token's, Railgun's or the payout vaults' own contract"
             );
-            if let Route::Relayer { relayer, max_fee } = &self.route {
+        }
+        let relayer_fee = match &self.route {
+            Route::Account => None,
+            Route::Relayer { relayer, max_fee } => {
                 let terms = relayer.terms().await?;
                 let contract = self.settlement.contract();
                 self.served_by(&terms, (chain_id, contract), quote.maker)
                     .await?;
-                let fee = terms.payout_to.map(|offered| offered.fee);
-                let fee =
-                    fee.context("the relayer pays out to no address: it could never claim")?;
+                let to_account = matches!(self.pay_to, Some(PayTo::Account(_)));
+                let fee = match (to_account, &terms.payout_to) {
+                    (false, _) => terms.fee,
+                    (true, Some(offered)) => offered.fee,
+                    (true, None) => {
+                        bail!("the relayer pays out to no address: it could never claim")
+                    }
+                };
                 ensure!(
                     fee <= *max_fee && fee < quote.amount,
-                    "the relayer asks a fee of {fee} to pay an account"
+                    "the relayer asks a fee of {fee}"
                 );
+                terms.quoted_fee(to_account)
             }
-        }
+        };
         ensure!(quote.chain_id == chain_id, "the quote is for another chain");
         ensure!(
             quote.contract == self.settlement.contract() && quote.token == self.token,
@@ -270,11 +287,19 @@ impl User {
         if let Some(fee) = &quote.open_fee {
             check_open_fee(fee, self.network.zcash_type(), self.max_open_fee)?;
         }
-        Ok(Quoted { index, quote })
+        Ok(Quoted {
+            index,
+            quote,
+            relayer_fee,
+        })
     }
 
     pub async fn accept(&self, quoted: &Quoted) -> Result<UserSwap> {
-        let Quoted { index, quote } = quoted;
+        let Quoted {
+            index,
+            quote,
+            relayer_fee,
+        } = quoted;
         let keys = self.keys(*index)?;
         let payout = self.payout(&keys)?;
         let acceptance = Acceptance {
@@ -301,14 +326,6 @@ impl User {
             accepted.swap_id == swap_id,
             "the maker reported another swap"
         );
-        let relayer_fee = match &self.route {
-            Route::Account => None,
-            Route::Relayer { relayer, .. } => {
-                let to_account = matches!(self.pay_to, Some(PayTo::Account(_)));
-                let terms = relayer.terms().await.ok();
-                terms.and_then(|terms| terms.quoted_fee(to_account))
-            }
-        };
         Ok(UserSwap {
             index: *index,
             quote: quote.clone(),
@@ -316,7 +333,7 @@ impl User {
             t0: accepted.t0,
             t1: accepted.t1,
             ticket: Some(accepted.ticket),
-            relayer_fee,
+            relayer_fee: *relayer_fee,
         })
     }
 
@@ -462,8 +479,9 @@ impl User {
                 bail!("the relayer pays out to no address now; the share stays secret")
             }
         };
+        let payable = |fee: u128| fee <= max_fee && fee < chain.amount;
         let fee = match swap.relayer_fee {
-            Some(saved) if fee > max_fee && saved.relayer == terms.relayer => {
+            Some(saved) if !payable(fee) && saved.relayer == terms.relayer => {
                 let now = self.settlement.now().await?.max(wall_now());
                 match now < saved.expires_at {
                     true => saved.fee.min(fee),
@@ -472,10 +490,7 @@ impl User {
             }
             _ => fee,
         };
-        ensure!(
-            fee <= max_fee && fee < chain.amount,
-            "the relayer asks a fee of {fee}"
-        );
+        ensure!(payable(fee), "the relayer asks a fee of {fee}");
         let keys = self.keys(swap.index)?;
         let relayed = self.relayed_requests(swap, &keys, terms.relayer, fee, to)?;
 
