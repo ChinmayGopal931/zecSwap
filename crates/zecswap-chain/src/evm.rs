@@ -209,10 +209,34 @@ fn paid_to(
     logs: &[alloy::rpc::types::Log],
     input: Option<&[u8]>,
 ) -> U256 {
+    let escrow_events = || {
+        logs.iter()
+            .filter(|log| log.address() == escrow)
+            .filter_map(|log| match log.topics().first() {
+                Some(&IZecSwap::PaidOut::SIGNATURE_HASH) => {
+                    IZecSwap::PaidOut::decode_log_data(log.data())
+                        .ok()
+                        .map(|paid| (paid.relayer, paid.fee, false))
+                }
+                Some(&IZecSwap::PaidTo::SIGNATURE_HASH) => {
+                    IZecSwap::PaidTo::decode_log_data(log.data())
+                        .ok()
+                        .map(|paid| (paid.relayer, paid.fee, paid.to == sender))
+                }
+                Some(&IZecSwap::Rescued::SIGNATURE_HASH) => {
+                    IZecSwap::Rescued::decode_log_data(log.data())
+                        .ok()
+                        .map(|rescued| (rescued.relayer, rescued.fee, false))
+                }
+                _ => None,
+            })
+    };
+    let paid_itself = escrow_events().any(|(.., to_sender)| to_sender);
     let transferred = logs
         .iter()
         .filter(|log| {
-            log.address() == token
+            !paid_itself
+                && log.address() == token
                 && log.topics().first() == Some(&IErc20::Transfer::SIGNATURE_HASH)
         })
         .filter_map(|log| IErc20::Transfer::decode_log_data(log.data()).ok())
@@ -220,24 +244,9 @@ fn paid_to(
         .fold(U256::ZERO, |total, transfer| {
             total.saturating_add(transfer.value)
         });
-    let escrow_fees = logs
-        .iter()
-        .filter(|log| log.address() == escrow)
-        .filter_map(|log| match log.topics().first() {
-            Some(&IZecSwap::PaidOut::SIGNATURE_HASH) => {
-                IZecSwap::PaidOut::decode_log_data(log.data())
-                    .ok()
-                    .map(|paid| (paid.relayer, paid.fee))
-            }
-            Some(&IZecSwap::Rescued::SIGNATURE_HASH) => {
-                IZecSwap::Rescued::decode_log_data(log.data())
-                    .ok()
-                    .map(|rescued| (rescued.relayer, rescued.fee))
-            }
-            _ => None,
-        })
-        .filter(|(relayer, _)| *relayer == sender)
-        .fold(U256::ZERO, |total, (_, fee)| total.saturating_add(fee));
+    let escrow_fees = escrow_events()
+        .filter(|(relayer, ..)| *relayer == sender)
+        .fold(U256::ZERO, |total, (_, fee, _)| total.saturating_add(fee));
     let relayed = input
         .and_then(|input| railgun::IRelayAdapt::relayCall::abi_decode(input).ok())
         .map_or(U256::ZERO, |relay| {
