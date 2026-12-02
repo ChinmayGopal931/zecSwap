@@ -1,0 +1,18 @@
+[package]
+name = "flow-b-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+ark-bn254 = "0.5"
+ark-ff = "0.5"
+group = "0.13"
+hex = "0.4"
+k256 = { version = "0.13", features = ["ecdsa"] }
+pasta_curves = "0.5"
+praxis-ironwood = { git = "https://github.com/sovright/zcash-praxis", rev = "22f9cf2b0835ccd618b40782d621ee35e5f0fa08" }
+rand = "0.8"
+serde_json = "1"
