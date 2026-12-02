@@ -1382,6 +1382,10 @@ const CLI: &[Situation<Cli>] = &[
     ("another account's key for a swap under way, refused", |r| {
         has(r, "`swap as another account` was refused")
     }),
+    (
+        "--max-fee: a capped swap typed again without it refused a fee over its cap",
+        |r| r.plan.capped && has(r, "`swap` failed: the relayer asks a fee of"),
+    ),
     ("--to: named for the first of two swaps only", |r| {
         r.plan.to == Some(cli::Elsewhere::Once)
     }),

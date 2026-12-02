@@ -125,8 +125,8 @@ MUTANTS = {
     "relayer-account-unchecked": (FORWARD, [
         (
             USER,
-            '                    fee.context("the relayer pays out to no address: it could never claim")?;\n',
-            "                    fee.unwrap_or(0);\n",
+            '                    (true, None) => {\n                        bail!("the relayer pays out to no address: it could never claim")\n                    }\n',
+            "                    (true, None) => 0,\n",
         ),
     ]),
     "account-payout-railgun-fee": (FORWARD, [
@@ -134,6 +134,13 @@ MUTANTS = {
     ]),
     "saved-fee-ignored": (FORWARD, [
         (USER, "                    true => saved.fee.min(fee),\n", "                    true => fee,\n"),
+    ]),
+    "saved-fee-asked-again": (FORWARD, [
+        (
+            USER,
+            "            relayer_fee: *relayer_fee,\n",
+            "            relayer_fee: {\n                let _ = relayer_fee;\n                let to_account = matches!(self.pay_to, Some(PayTo::Account(_)));\n                match &self.route {\n                    Route::Account => None,\n                    Route::Relayer { relayer, .. } => relayer\n                        .terms()\n                        .await\n                        .ok()\n                        .and_then(|terms| terms.quoted_fee(to_account)),\n                }\n            },\n",
+        ),
     ]),
     "no-claim-margin": (FORWARD, [
         (
@@ -1032,11 +1039,15 @@ MUTANTS = {
     "cli-recipient-inherited": (COMMAND, [
         (CLI_SWAP, "    let saved = load(store)?.filter(|run| !run.finished);\n", "    let saved = load(store)?;\n"),
     ]),
-    "cli-payer-unsaved": (COMMAND, [
-        (CLI_SWAP, "        payer: Some(payer),\n", "        payer: None,\n"),
-    ]),
     "cli-payer-switched": (COMMAND, [
         (CLI_SWAP, "        same_payer(run, &user)?;\n", "        let _ = run;\n"),
+    ]),
+    "cli-fee-cap-forgotten": (COMMAND, [
+        (
+            CLI_SWAP,
+            "        (None, Some(Payer::Relayer { max_fee })) => user.with_max_fee(max_fee),\n",
+            "        (None, Some(Payer::Relayer { .. })) => user,\n",
+        ),
     ]),
     "cli-unpayable-account-accepted": (COMMAND, [
         (

@@ -641,13 +641,13 @@ impl World {
                 "the wallet called the swap paid on a payout under {READY_DEPTH} blocks deep"
             ));
         }
-        let held = saved.swap.as_ref().and_then(|swap| swap.relayer_fee);
+        let held = saved.quoted.as_ref().and_then(|quoted| quoted.relayer_fee);
         if let (Some(held), Some(refused)) = (held, saved.fee_refused)
             && held.fee <= MAX_FEE
             && refused + FEE_SLACK < held.expires_at
         {
             fail(format!(
-                "the wallet refused the relayer's fee at {refused} though the {} saved with its swap was held until {}",
+                "the wallet refused the relayer's fee at {refused} though the {} it was quoted was held until {}",
                 held.fee, held.expires_at
             ));
         }

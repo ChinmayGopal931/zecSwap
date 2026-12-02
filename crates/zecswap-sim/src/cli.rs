@@ -155,6 +155,8 @@ pub struct Plan {
     pub restore: bool,
     pub to: Option<Elsewhere>,
     pub switch: Option<Switch>,
+    pub capped: bool,
+    pub pricing: Pricing,
 }
 
 fn reachable(mood: Mood, fee: Fee, max_open_fee: u64) -> Vec<Step> {
@@ -227,6 +229,8 @@ impl Plan {
             restore: false,
             to: None,
             switch: None,
+            capped: false,
+            pricing: Pricing::Fixed,
         }
     }
 
@@ -364,6 +368,8 @@ impl Plan {
                 1 => Some(Switch::Key),
                 _ => None,
             },
+            capped: railgun && !calm && roll("capped", 4) == 0,
+            pricing: Pricing::Fixed,
         };
         let focus = match kind {
             40.. => roll("focus", 20),
@@ -415,6 +421,11 @@ impl Plan {
                 }
             }
             _ => {}
+        }
+        if plan.capped {
+            let at = plan.typed_at() + seed.between("cli-spike-at", 0, 5 * 60, 20 * 60);
+            let lasts = seed.between("cli-spike-lasts", 0, 10 * 60, 25 * 60);
+            plan.pricing = Pricing::Spikes(at, lasts);
         }
         plan
     }
@@ -547,6 +558,7 @@ impl Plan {
                 == 0
             && self.maker_line.busy + self.maker_line.unheard + self.maker_line.unanswered == 0
             && self.skew == 0
+            && self.pricing == Pricing::Fixed
     }
 
     pub(crate) fn brief(&self) -> String {
@@ -569,7 +581,7 @@ impl Plan {
             })
             .collect();
         format!(
-            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{}{} kills [{}]",
+            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{}{}{} kills [{}]",
             self.mood,
             if self.railgun { "railgun" } else { "account" },
             self.fee,
@@ -581,6 +593,11 @@ impl Plan {
                 .map_or(String::new(), |to| format!(" to elsewhere {to:?}")),
             self.switch
                 .map_or(String::new(), |switch| format!(" switches {switch:?}")),
+            match (self.capped, self.pricing) {
+                (true, pricing) => format!(" capped {pricing:?}"),
+                (false, Pricing::Fixed) => String::new(),
+                (false, pricing) => format!(" {pricing:?}"),
+            },
             if self.deposits.is_some() {
                 " deposits"
             } else {
@@ -919,7 +936,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
     );
     let relayer = Relayer::new(
         plan.service,
-        Pricing::Fixed,
+        plan.pricing,
         chain.clone(),
         connect(&node, &chain, "relayer", relayer_key, false, &alarms),
     );

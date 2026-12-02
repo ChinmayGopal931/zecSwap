@@ -24,7 +24,7 @@ const PATIENCE: u32 = 6;
 const INIT_ATTEMPTS: u64 = 30;
 const LOCKED: &str = "another zecswap-cli command is working in this data directory";
 const MOST_TYPINGS: u32 = 40;
-const CLAIM_RELAYER_FEE: u128 = 2_000_000;
+const CAPPED: &str = "swap --max-fee";
 const WITHOUT_RELAYER: &str = "swap without --relayer";
 const WITH_RELAYER: &str = "swap --relayer";
 const AS_ANOTHER: &str = "swap as another account";
@@ -85,7 +85,7 @@ impl Person {
         let maker = MakerApi::over("http://maker.sim", world.maker_wire.clone());
         let (relayed, key) = match what {
             WITHOUT_RELAYER => (false, &world.user_key),
-            WITH_RELAYER => (true, &world.user_key),
+            WITH_RELAYER | CAPPED => (true, &world.user_key),
             AS_ANOTHER => (false, &world.other_key),
             _ => (world.plan.railgun, &world.user_key),
         };
@@ -94,7 +94,7 @@ impl Person {
                 Settlement::over(node.rpc(&name), world.chain.contract, None),
                 Route::Relayer {
                     relayer: RelayerApi::over("http://relayer.sim", world.relayer_wire.clone()),
-                    max_fee: CLAIM_RELAYER_FEE,
+                    max_fee: Self::cap(what).unwrap_or(zecswap_cli::MAX_FEE),
                 },
             ),
             false => (
@@ -116,6 +116,10 @@ impl Person {
         )
         .with_max_open_fee(world.plan.max_open_fee)
         .with_key_branch(Self::branch(world))
+    }
+
+    fn cap(what: &str) -> Option<u128> {
+        (what == CAPPED).then_some(crate::relayer::FEE)
     }
 
     fn branch(world: &World) -> u32 {
@@ -312,7 +316,8 @@ impl Person {
                             json: false,
                         };
                         let refund = what == "reverse --refund";
-                        reverse::drive(&mut ctx, &user, &funding, units, refund, to)
+                        let cap = Some(REFUND_RELAYER_FEE);
+                        reverse::drive(&mut ctx, user, &funding, units, refund, to, cap)
                             .await
                             .map(|_| ())
                     }
@@ -321,7 +326,10 @@ impl Person {
                 _ => match Self::session(&world) {
                     Ok(mut ctx) => {
                         let user = Self::user(&world, typing, what);
-                        swap::drive(&mut ctx, user, to, units).await.map(|_| ())
+                        let cap = Self::cap(what);
+                        swap::drive(&mut ctx, user, to, cap, units)
+                            .await
+                            .map(|_| ())
                     }
                     Err(e) => Err(anyhow::Error::msg(e)),
                 },
@@ -484,7 +492,16 @@ impl Person {
                 _ => None,
             };
             first = false;
-            let typed = self.typed(kill, "swap", to).await;
+            let starting = self
+                .world
+                .desk
+                .read::<desk::Run>(STATE)
+                .is_none_or(|run| desk::finished(&run));
+            let what = match world.plan.capped && starting {
+                true => CAPPED,
+                false => "swap",
+            };
+            let typed = self.typed(kill, what, to).await;
             let rest = match typed {
                 Typed::Killed => {
                     kills.remove(0);

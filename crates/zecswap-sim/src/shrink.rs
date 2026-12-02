@@ -645,16 +645,26 @@ impl Shrinks for cli::Plan {
             Fee::None | Fee::Transparent(_) => false,
         };
         let kept = self.mood != Mood::KeepsFee || asked;
-        broken(&[(kept, "a maker that keeps the fee asks one under the cap")])
+        broken(&[
+            (kept, "a maker that keeps the fee asks one under the cap"),
+            (
+                self.capped || self.pricing == Pricing::Fixed,
+                "a relayer's fee spikes only for a person who caps it at its fee",
+            ),
+            (
+                self.railgun || !self.capped,
+                "only a swap through the relayer is capped",
+            ),
+        ])
     }
 
     fn simpler(&self) -> Vec<Step<Self>> {
         let mut steps = Steps::of(self);
         each!(steps, plan => plan, cli::Plan {
-            calms: [skew],
+            calms: [skew, pricing],
             also: [
                 mood, service, fee, max_open_fee, railgun, multicall, units, funds, swaps, stale,
-                clears, deposits, reverse, restore, to, switch,
+                clears, deposits, reverse, restore, to, switch, capped,
             ],
             apart: [weather, maker_line, relayer_line, sky, lightwalletd, kills],
         });
