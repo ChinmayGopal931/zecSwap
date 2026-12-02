@@ -24,6 +24,7 @@ pub const ACCOUNT_NAME: &str = "zecswap-cli";
 pub const FIRST_INDEX: u32 = 1 << 30;
 pub const WALLET_LOCK: &str = "wallet";
 pub const DEPOSIT_LOCK: &str = "deposit";
+pub const MAX_FEE: u128 = 2_000_000;
 
 pub fn take_index(store: &Store) -> Result<u32> {
     let index = store

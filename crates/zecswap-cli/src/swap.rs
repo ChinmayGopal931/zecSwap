@@ -15,7 +15,7 @@ use zecswap_core::JointAccount;
 
 use crate::show;
 use crate::store::Store;
-use crate::{Session, WALLET_LOCK, number, take_index};
+use crate::{MAX_FEE, Session, WALLET_LOCK, number, take_index};
 
 const STATE: &str = "swap.json";
 const CHAIN_POLL: Duration = Duration::from_secs(15);
@@ -40,7 +40,10 @@ pub struct SwapArgs {
 
 pub enum Payee {
     Account(PrivateKeySigner),
-    Relayer { relayer: String, max_fee: u128 },
+    Relayer {
+        relayer: String,
+        max_fee: Option<u128>,
+    },
 }
 
 pub enum Mode {
@@ -210,21 +213,20 @@ struct Run {
     sweep: Option<[u8; 32]>,
     #[serde(default)]
     to: Option<String>,
-    #[serde(default)]
-    payer: Option<Payer>,
+    payer: Payer,
     finished: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Payer {
-    Relayer,
+    Relayer { max_fee: u128 },
     Account(Address),
 }
 
 impl Payer {
     fn of(user: &User) -> Result<Self> {
         Ok(match user.route() {
-            Route::Relayer { .. } => Self::Relayer,
+            Route::Relayer { max_fee, .. } => Self::Relayer { max_fee: *max_fee },
             Route::Account => {
                 let account = user.settlement().account();
                 Self::Account(account.context("paying an account needs USER_PRIVATE_KEY")?)
@@ -307,14 +309,19 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
         token,
         units,
     } = args.settings;
-    let (settlement, route) = match args.payee {
-        Payee::Account(key) => (Settlement::connect(&rpc, contract, key)?, Route::Account),
+    let (settlement, route, cap) = match args.payee {
+        Payee::Account(key) => (
+            Settlement::connect(&rpc, contract, key)?,
+            Route::Account,
+            None,
+        ),
         Payee::Relayer { relayer, max_fee } => (
             Settlement::read_only(&rpc, contract)?,
             Route::Relayer {
                 relayer: RelayerApi::new(relayer)?,
-                max_fee,
+                max_fee: max_fee.unwrap_or(MAX_FEE),
             },
+            max_fee,
         ),
     };
     let maker = MakerApi::new(maker)?;
@@ -331,7 +338,7 @@ pub async fn run(ctx: &mut Session, args: SwapArgs, mode: Mode) -> Result<Report
     .with_max_open_fee(args.max_open_fee)
     .with_key_branch(ctx.store.key_branch()?);
     match mode {
-        Mode::Run => Ok(Report::Done(drive(ctx, user, args.to, units).await?)),
+        Mode::Run => Ok(Report::Done(drive(ctx, user, args.to, cap, units).await?)),
         Mode::Quote => Ok(Report::Quote(quote(&ctx.store, &user, units).await?)),
         Mode::Status => {
             let user = saved_payee(&ctx.store, user).await?;
@@ -348,11 +355,20 @@ async fn saved_payee(store: &Store, user: User) -> Result<User> {
     user.paying(PayTo::parse(&to, chain_id)?)
 }
 
-async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User> {
+async fn paying(
+    store: &Store,
+    user: User,
+    given: Option<String>,
+    cap: Option<u128>,
+) -> Result<User> {
     let saved = load(store)?.filter(|run| !run.finished);
     if let Some(run) = &saved {
         same_payer(run, &user)?;
     }
+    let user = match (cap, saved.as_ref().map(|run| run.payer)) {
+        (None, Some(Payer::Relayer { max_fee })) => user.with_max_fee(max_fee),
+        _ => user,
+    };
     let (given, saved_to) = (given, saved.as_ref().and_then(|run| run.to.clone()));
     if given.is_none() && saved_to.is_none() {
         return Ok(user);
@@ -383,13 +399,13 @@ async fn paying(store: &Store, user: User, given: Option<String>) -> Result<User
 fn same_payer(run: &Run, user: &User) -> Result<()> {
     let swap = number(run.index());
     match (run.payer, Payer::of(user)?) {
-        (Some(Payer::Relayer), Payer::Account(_)) => {
+        (Payer::Relayer { .. }, Payer::Account(_)) => {
             bail!("swap #{swap} was started with --relayer: give --relayer to go on with it")
         }
-        (Some(Payer::Account(account)), Payer::Relayer) => bail!(
+        (Payer::Account(account), Payer::Relayer { .. }) => bail!(
             "swap #{swap} was started as {account}'s own, with no relayer: leave --relayer off and set USER_PRIVATE_KEY to that account's key to go on with it"
         ),
-        (Some(Payer::Account(account)), Payer::Account(keyed)) if account != keyed => bail!(
+        (Payer::Account(account), Payer::Account(keyed)) if account != keyed => bail!(
             "swap #{swap} was started as {account}'s own, and USER_PRIVATE_KEY is {keyed}'s: set it to {account}'s key to go on with it"
         ),
         _ => Ok(()),
@@ -502,11 +518,12 @@ pub async fn drive(
     ctx: &mut Session,
     user: User,
     given: Option<String>,
+    cap: Option<u128>,
     units: u32,
 ) -> Result<Done> {
     let _lock = ctx.store.lock(WALLET_LOCK)?;
     ctx.account()?;
-    let user = &paying(&ctx.store, user, given).await?;
+    let user = &paying(&ctx.store, user, given, cap).await?;
     let to = user.pays_to().map(|to| to.to_string());
     let mut run = start(&ctx.store, user, units, to.clone(), Payer::of(user)?).await?;
     anyhow::ensure!(
@@ -572,7 +589,7 @@ async fn start(
         deposit: None,
         sweep: None,
         to,
-        payer: Some(payer),
+        payer,
         finished: false,
     };
     store.save(STATE, &run)?;

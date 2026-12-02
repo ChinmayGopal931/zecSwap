@@ -15,7 +15,7 @@ use zecswap_core::SweepIntent;
 use crate::show;
 use crate::store::Store;
 use crate::swap::Settings;
-use crate::{Session, WALLET_LOCK, number, take_index};
+use crate::{MAX_FEE, Session, WALLET_LOCK, number, take_index};
 
 const STATE: &str = "reverse.json";
 const POLL: Duration = Duration::from_secs(15);
@@ -24,7 +24,7 @@ const READY_LEAD: u64 = 300;
 pub struct ReverseArgs {
     pub settings: Settings,
     pub relayer: String,
-    pub max_fee: u128,
+    pub max_fee: Option<u128>,
     pub funder: Option<PrivateKeySigner>,
     pub to: Option<String>,
 }
@@ -46,6 +46,7 @@ struct Run {
     swept: u64,
     #[serde(default)]
     to: Option<String>,
+    max_fee: u128,
     finished: bool,
 }
 
@@ -190,7 +191,7 @@ pub async fn run(ctx: &mut Session, args: ReverseArgs, mode: Mode, json: bool) -
         MakerApi::new(maker)?,
         RelayerApi::new(args.relayer)?,
         token,
-        args.max_fee,
+        args.max_fee.unwrap_or(MAX_FEE),
     )
     .with_key_branch(ctx.store.key_branch()?);
     let funder = args
@@ -204,7 +205,7 @@ pub async fn run(ctx: &mut Session, args: ReverseArgs, mode: Mode, json: bool) -
             let refund = matches!(mode, Mode::Refund);
             let funding = Funding { funder, json };
             Ok(Report::Done(
-                drive(ctx, &user, &funding, units, refund, args.to).await?,
+                drive(ctx, user, &funding, units, refund, args.to, args.max_fee).await?,
             ))
         }
     }
@@ -314,16 +315,19 @@ fn load(store: &Store) -> Result<Option<Run>> {
 
 pub async fn drive(
     ctx: &mut Session,
-    user: &ReverseUser,
+    user: ReverseUser,
     funding: &Funding,
     units: u32,
     refund: bool,
     to: Option<String>,
+    cap: Option<u128>,
 ) -> Result<Done> {
     let _lock = ctx.store.lock(WALLET_LOCK)?;
     ctx.account()?;
     let to = to.map(|to| to.trim().to_owned());
-    let mut run = start(&ctx.store, user, units, refund, to, ctx.network).await?;
+    let new_cap = cap.unwrap_or(MAX_FEE);
+    let mut run = start(&ctx.store, &user, units, refund, to, ctx.network, new_cap).await?;
+    let user = &user.with_max_fee(cap.unwrap_or(run.max_fee));
     if !run.accepted && run.refund_wanted {
         let asked = anyhow::anyhow!("asked back before it was accepted: nothing was paid");
         return Err(end(ctx, &mut run, asked));
@@ -393,6 +397,7 @@ async fn start(
     refund: bool,
     to: Option<String>,
     network: Network,
+    max_fee: u128,
 ) -> Result<Run> {
     if let Some(mut run) = load(store)?
         && !run.finished
@@ -428,6 +433,7 @@ async fn start(
         receive: None,
         swept: 0,
         to,
+        max_fee,
         finished: false,
     };
     store.save(STATE, &run)?;

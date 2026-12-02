@@ -82,9 +82,10 @@ enum Command {
     Swap {
         #[command(flatten)]
         swap: SwapArgs,
-        /// The most the relayer may keep, in token base units.
-        #[arg(long, default_value_t = 2_000_000)]
-        max_fee: u128,
+        /// The most the relayer may keep, in token base units: 2000000 unless given. A swap under
+        /// way keeps the most it was started with, unless another is given.
+        #[arg(long)]
+        max_fee: Option<u128>,
         /// The most the maker may ask before it opens the swap, in zatoshis: its gas for the
         /// open, kept whether or not a deposit follows. A quote asking more is refused.
         #[arg(long, default_value_t = 500_000)]
@@ -104,9 +105,10 @@ enum Command {
     Reverse {
         #[command(flatten)]
         swap: SwapArgs,
-        /// The most the relayer may keep of a refund, in token base units.
-        #[arg(long, default_value_t = 2_000_000)]
-        max_fee: u128,
+        /// The most the relayer may keep of a refund, in token base units: 2000000 unless given.
+        /// A swap under way keeps the most it was started with, unless another is given.
+        #[arg(long)]
+        max_fee: Option<u128>,
         /// Asks for the USDC back as soon as the swap may be refunded.
         #[arg(long, conflicts_with_all = ["quote", "status"])]
         refund: bool,
