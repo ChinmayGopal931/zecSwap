@@ -234,6 +234,7 @@ impl Relayer {
                 max_validity: shown.max_validity,
                 max_gas_price_wei: MAX_GAS_PRICE,
             }),
+            payout_to: None,
         })
     }
 

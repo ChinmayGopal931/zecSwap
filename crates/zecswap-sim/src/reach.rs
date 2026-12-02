@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::hunt::signature;
 use crate::maker::{Fee, Mood, REVERSE_T0_TO_T1, REVERSE_TO_T0, ReverseMood, TO_T0};
-use crate::relayer::{ReverseService, Service};
+use crate::relayer::{Pricing, ReverseService, Service};
 use crate::run::Report;
 use crate::seed::Seed;
 use crate::wallet::End;
@@ -114,12 +114,27 @@ const FORWARD: &[Situation<Forward>] = &[
     ("open fee: payable outside Orchard", |r| {
         matches!(r.plan.fee, Fee::Transparent(_))
     }),
-    ("route: Railgun", |r| r.plan.railgun),
-    ("route: an account", |r| !r.plan.railgun),
+    ("route: Railgun", |r| r.plan.relayer && !r.plan.to_account),
+    ("route: an account", |r| !r.plan.relayer),
+    ("route: an account, through the relayer", |r| {
+        r.plan.to_account
+    }),
     ("reveals sent privately", |r| r.plan.private),
     ("reveals sent publicly", |r| !r.plan.private),
     ("relayer skips payouts", |r| {
         r.plan.service == Service::SkipsPayouts
+    }),
+    ("relayer pays out to no account", |r| {
+        r.plan.service == Service::PaysNoAccount
+    }),
+    ("wallet killed as its payout landed", |r| {
+        has(r, "killed as its payout landed")
+    }),
+    ("relayer's fee rises for good", |r| {
+        matches!(r.plan.pricing, Pricing::Rises(_))
+    }),
+    ("relayer's fee spikes over the cap", |r| {
+        matches!(r.plan.pricing, Pricing::Spikes(..))
     }),
     ("with Multicall3", |r| r.plan.multicall),
     ("without Multicall3", |r| !r.plan.multicall),
@@ -1357,6 +1372,19 @@ const CLI: &[Situation<Cli>] = &[
     (
         "--to: a recipient named after the swap began, refused",
         |r| has(r, "the person finishes the swap under way first"),
+    ),
+    ("--relayer left off a swap begun with it, refused", |r| {
+        has(r, "`swap without --relayer` was refused")
+    }),
+    ("--relayer given to a swap begun without it, refused", |r| {
+        has(r, "`swap --relayer` was refused")
+    }),
+    ("another account's key for a swap under way, refused", |r| {
+        has(r, "`swap as another account` was refused")
+    }),
+    (
+        "--max-fee: a capped swap typed again without it refused a fee over its cap",
+        |r| r.plan.capped && has(r, "`swap` failed: the relayer asks a fee of"),
     ),
     ("--to: named for the first of two swaps only", |r| {
         r.plan.to == Some(cli::Elsewhere::Once)

@@ -75,21 +75,25 @@ enum Command {
         qr: Option<PathBuf>,
     },
     /// Runs the user side of a swap of ZEC for USDC against a maker, resuming an unfinished one.
-    /// It pays the account whose key is in `USER_PRIVATE_KEY`, or with `--relayer`, this seed's
-    /// Railgun wallet.
+    /// It pays the account whose key is in `USER_PRIVATE_KEY`, which sends the claim and the
+    /// payout; or with `--relayer`, this seed's Railgun wallet, the relayer sending them for its
+    /// fee. An unfinished swap goes on only as it began: with `--relayer` if it had one, else
+    /// under the same `USER_PRIVATE_KEY`.
     Swap {
         #[command(flatten)]
         swap: SwapArgs,
-        /// The most the relayer may keep, in token base units.
-        #[arg(long, default_value_t = 2_000_000)]
-        max_fee: u128,
+        /// The most the relayer may keep, in token base units: 2000000 unless given. A swap under
+        /// way keeps the most it was started with, unless another is given.
+        #[arg(long)]
+        max_fee: Option<u128>,
         /// The most the maker may ask before it opens the swap, in zatoshis: its gas for the
         /// open, kept whether or not a deposit follows. A quote asking more is refused.
         #[arg(long, default_value_t = 500_000)]
         max_open_fee: u64,
-        /// Pays the USDC to someone else: a `0x` account, sent by the `USER_PRIVATE_KEY` account,
-        /// or with `--relayer`, a `0zk` Railgun address. Fixed once the swap is quoted; a refund
-        /// still comes back to this wallet.
+        /// Pays the USDC to someone else: a `0x` account, or with `--relayer`, a `0zk` Railgun
+        /// address. Without `--relayer` the `USER_PRIVATE_KEY` account sends the payout; with it
+        /// the relayer does, for its fee, so no account of yours needs ETH. Fixed once the swap is
+        /// quoted; a refund still comes back to this wallet.
         #[arg(long, conflicts_with_all = ["quote", "status"])]
         to: Option<String>,
     },
@@ -101,9 +105,10 @@ enum Command {
     Reverse {
         #[command(flatten)]
         swap: SwapArgs,
-        /// The most the relayer may keep of a refund, in token base units.
-        #[arg(long, default_value_t = 2_000_000)]
-        max_fee: u128,
+        /// The most the relayer may keep of a refund, in token base units: 2000000 unless given.
+        /// A swap under way keeps the most it was started with, unless another is given.
+        #[arg(long)]
+        max_fee: Option<u128>,
         /// Asks for the USDC back as soon as the swap may be refunded.
         #[arg(long, conflicts_with_all = ["quote", "status"])]
         refund: bool,
@@ -148,8 +153,8 @@ struct SwapArgs {
     token: Address,
     #[arg(long, default_value_t = 1)]
     units: u32,
-    /// Pay into Railgun, with this relayer sending the transactions. A reverse swap needs one:
-    /// its ready and refund go through it.
+    /// The relayer that sends a swap's claim and payout, into this seed's Railgun wallet or to
+    /// what `--to` names. A reverse swap needs one: its ready and refund go through it.
     #[arg(long, env = "ZECSWAP_RELAYER_URL")]
     relayer: Option<String>,
     /// Shows the maker's terms for a new swap and stops: nothing is accepted or paid.
@@ -311,7 +316,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mode = swap.mode();
             let keyed = std::env::var_os("USER_PRIVATE_KEY").is_some();
             let payee = match swap.relayer.clone() {
-                Some(relayer) => swap::Payee::Railgun { relayer, max_fee },
+                Some(relayer) => swap::Payee::Relayer { relayer, max_fee },
                 None if keyed || matches!(mode, swap::Mode::Run) => {
                     swap::Payee::Account(user_key()?)
                 }

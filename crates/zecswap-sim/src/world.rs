@@ -10,7 +10,7 @@ use alloy::providers::bindings::IMulticall3;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol;
 use alloy::sol_types::{SolCall, SolEvent, SolValue};
-use zecswap_chain::evm::{IErc20, IRailgun, Shielded, simulate_wall, wall_now};
+use zecswap_chain::evm::{IErc20, IRailgun, IZecSwap, Shielded, simulate_wall, wall_now};
 use zecswap_core::{NetworkType, PublicShare, SecretShare, SwapContext, Terms, derive_user_keys};
 use zecswap_railgun::{Keys as RailgunKeys, ShieldCiphertext, ShieldNote};
 
@@ -72,7 +72,6 @@ sol! {
     function getSwap(bytes32 id) external view returns (SwapWords);
     function count() external view returns (uint256);
     function shielded(uint256 index) external view returns (ShieldedWords);
-    event PaidTo(bytes32 indexed id, address indexed to, address relayer, uint256 fee);
 }
 
 pub fn wall() -> u64 {
@@ -273,29 +272,40 @@ impl Chain {
         self.token_balance_at(owner, self.node.head().0)
     }
 
-    pub(crate) fn paid_to_account(&self, id: B256, recipient: Address, amount: u128) -> bool {
+    pub(crate) fn paid_to_account(
+        &self,
+        id: B256,
+        recipient: Address,
+        amount: u128,
+        fee: u128,
+    ) -> bool {
         let logs = self.node.logs();
         let mut payouts = logs
             .iter()
             .filter(|l| l.log.address == self.contract)
             .filter_map(|l| {
-                let paid = PaidTo::decode_log(&l.log).ok()?;
+                let paid = IZecSwap::PaidTo::decode_log(&l.log).ok()?;
                 (paid.id == id).then_some((l.tx, paid))
             });
         let Some((tx, paid)) = payouts.next() else {
             return false;
         };
-        if payouts.next().is_some() || paid.to != recipient || !paid.fee.is_zero() {
+        if payouts.next().is_some() || paid.to != recipient || paid.fee != U256::from(fee) {
             return false;
         }
-        let mut transfers = logs
+        let transfers: Vec<_> = logs
             .iter()
             .filter(|l| l.tx == tx && l.log.address == self.token)
             .filter_map(|l| IErc20::Transfer::decode_log(&l.log).ok())
-            .filter(|transfer| transfer.from == self.contract);
-        transfers.next().is_some_and(|transfer| {
-            transfer.to == recipient && transfer.value == U256::from(amount)
-        }) && transfers.next().is_none()
+            .filter(|transfer| transfer.from == self.contract)
+            .map(|transfer| (transfer.to, transfer.value))
+            .collect();
+        let owed: Vec<_> = [(recipient, amount - fee), (paid.relayer, fee)]
+            .into_iter()
+            .filter(|(_, value)| *value > 0)
+            .map(|(to, value)| (to, U256::from(value)))
+            .collect();
+        transfers == owed
     }
 
     pub fn token_balance_at(&self, owner: Address, block: u64) -> u128 {

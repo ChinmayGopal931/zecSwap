@@ -75,6 +75,11 @@ impl ReverseUser {
         self
     }
 
+    pub fn with_max_fee(mut self, cap: u128) -> Self {
+        self.max_fee = cap;
+        self
+    }
+
     pub fn settlement(&self) -> &Settlement {
         &self.settlement
     }

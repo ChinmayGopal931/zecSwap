@@ -108,6 +108,40 @@ MUTANTS = {
             "",
         ),
     ]),
+    "paid-out-depth-0": (FORWARD, [
+        (
+            USER,
+            '            Stage::Claimed if chain.paid_out => return self.paid_before(swap, "payout").await,\n',
+            "            Stage::Claimed if chain.paid_out => return Ok(Paid { amount: 0, tx: None }),\n",
+        ),
+    ]),
+    "account-paid-out-depth-0": (FORWARD, [
+        (
+            USER,
+            '                return self.paid_before(swap, "account payout").await;\n',
+            "                return Ok(Paid { amount: 0, tx: None });\n",
+        ),
+    ]),
+    "relayer-account-unchecked": (FORWARD, [
+        (
+            USER,
+            '                    (true, None) => {\n                        bail!("the relayer pays out to no address: it could never claim")\n                    }\n',
+            "                    (true, None) => 0,\n",
+        ),
+    ]),
+    "account-payout-railgun-fee": (FORWARD, [
+        (USER, "            (Some(_), Some(offered)) => offered.fee,\n", "            (Some(_), Some(_)) => terms.fee,\n"),
+    ]),
+    "saved-fee-ignored": (FORWARD, [
+        (USER, "                    true => saved.fee.min(fee),\n", "                    true => fee,\n"),
+    ]),
+    "saved-fee-asked-again": (FORWARD, [
+        (
+            USER,
+            "            relayer_fee: *relayer_fee,\n",
+            "            relayer_fee: {\n                let _ = relayer_fee;\n                let to_account = matches!(self.pay_to, Some(PayTo::Account(_)));\n                match &self.route {\n                    Route::Account => None,\n                    Route::Relayer { relayer, .. } => relayer\n                        .terms()\n                        .await\n                        .ok()\n                        .and_then(|terms| terms.quoted_fee(to_account)),\n                }\n            },\n",
+        ),
+    ]),
     "no-claim-margin": (FORWARD, [
         (
             JUDGE,
@@ -1005,6 +1039,16 @@ MUTANTS = {
     "cli-recipient-inherited": (COMMAND, [
         (CLI_SWAP, "    let saved = load(store)?.filter(|run| !run.finished);\n", "    let saved = load(store)?;\n"),
     ]),
+    "cli-payer-switched": (COMMAND, [
+        (CLI_SWAP, "        same_payer(run, &user)?;\n", "        let _ = run;\n"),
+    ]),
+    "cli-fee-cap-forgotten": (COMMAND, [
+        (
+            CLI_SWAP,
+            "        (None, Some(Payer::Relayer { max_fee })) => user.with_max_fee(max_fee),\n",
+            "        (None, Some(Payer::Relayer { .. })) => user,\n",
+        ),
+    ]),
     "cli-unpayable-account-accepted": (COMMAND, [
         (
             USER,
@@ -1020,7 +1064,7 @@ MUTANTS = {
         ),
     ]),
     "cli-route-unchecked": (COMMAND, [
-        (USER, "        match (&self.route, to) {\n", "        match (&Route::Account, PayTo::Account(Address::ZERO)) {\n"),
+        (USER, "        if let (Route::Account, PayTo::Railgun(_)) = (&self.route, to) {\n", "        if false {\n"),
     ]),
     "cli-account-payout-home": (COMMAND, [
         (USER, "            Some(PayTo::Account(to)) => to,\n", "            Some(PayTo::Account(_)) => chain.user,\n"),

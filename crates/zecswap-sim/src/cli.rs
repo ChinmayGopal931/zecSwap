@@ -36,8 +36,8 @@ use crate::net::{Line, Net};
 use crate::node::{Node, SLOT, Weather};
 use crate::panics;
 use crate::relayer::{
-    Errand, Funder, Relayer, RelayerDoor, ReverseRelayer, ReverseRelayerDoor, ReverseService,
-    Service,
+    Errand, Funder, Pricing, Relayer, RelayerDoor, ReverseRelayer, ReverseRelayerDoor,
+    ReverseService, Service,
 };
 use crate::run::{Report, SETTLE, connect, notes, paused, shielded_to, ticks};
 use crate::seed::Seed;
@@ -108,6 +108,12 @@ pub enum Elsewhere {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    Route,
+    Key,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Funded {
     Key,
     Calls(u64),
@@ -148,6 +154,9 @@ pub struct Plan {
     pub reverse: Option<Reversing>,
     pub restore: bool,
     pub to: Option<Elsewhere>,
+    pub switch: Option<Switch>,
+    pub capped: bool,
+    pub pricing: Pricing,
 }
 
 fn reachable(mood: Mood, fee: Fee, max_open_fee: u64) -> Vec<Step> {
@@ -219,6 +228,9 @@ impl Plan {
             reverse: None,
             restore: false,
             to: None,
+            switch: None,
+            capped: false,
+            pricing: Pricing::Fixed,
         }
     }
 
@@ -351,6 +363,13 @@ impl Plan {
                 7 if swaps > 1 => Some(Elsewhere::Once),
                 _ => None,
             },
+            switch: match roll("switch", 6) {
+                0 => Some(Switch::Route),
+                1 => Some(Switch::Key),
+                _ => None,
+            },
+            capped: railgun && !calm && roll("capped", 4) == 0,
+            pricing: Pricing::Fixed,
         };
         let focus = match kind {
             40.. => roll("focus", 20),
@@ -402,6 +421,11 @@ impl Plan {
                 }
             }
             _ => {}
+        }
+        if plan.capped {
+            let at = plan.typed_at() + seed.between("cli-spike-at", 0, 5 * 60, 20 * 60);
+            let lasts = seed.between("cli-spike-lasts", 0, 10 * 60, 25 * 60);
+            plan.pricing = Pricing::Spikes(at, lasts);
         }
         plan
     }
@@ -534,6 +558,7 @@ impl Plan {
                 == 0
             && self.maker_line.busy + self.maker_line.unheard + self.maker_line.unanswered == 0
             && self.skew == 0
+            && self.pricing == Pricing::Fixed
     }
 
     pub(crate) fn brief(&self) -> String {
@@ -556,7 +581,7 @@ impl Plan {
             })
             .collect();
         format!(
-            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{} kills [{}]",
+            "{:?} {} fee {:?} funds {:?}{}{}{}{}{}{}{}{} kills [{}]",
             self.mood,
             if self.railgun { "railgun" } else { "account" },
             self.fee,
@@ -566,6 +591,13 @@ impl Plan {
             if self.restore { " restored" } else { "" },
             self.to
                 .map_or(String::new(), |to| format!(" to elsewhere {to:?}")),
+            self.switch
+                .map_or(String::new(), |switch| format!(" switches {switch:?}")),
+            match (self.capped, self.pricing) {
+                (true, pricing) => format!(" capped {pricing:?}"),
+                (false, Pricing::Fixed) => String::new(),
+                (false, pricing) => format!(" {pricing:?}"),
+            },
             if self.deposits.is_some() {
                 " deposits"
             } else {
@@ -714,6 +746,7 @@ pub(crate) struct World {
     pub cli_seed: WalletSeed,
     pub own: orchard::Address,
     pub user_key: PrivateKeySigner,
+    pub other_key: PrivateKeySigner,
     pub maker_wire: Arc<dyn zecswap_client::Wire>,
     pub relayer_wire: Arc<dyn zecswap_client::Wire>,
     pub depositing: Option<Depositing>,
@@ -725,6 +758,7 @@ pub(crate) struct World {
     pub born_at: Cell<u32>,
     pub unmade: Cell<bool>,
     pub concurrent: Cell<bool>,
+    pub taken_over: Cell<bool>,
     pub branches: (u32, u32),
     pub typed: Cell<u32>,
     pub killed: Cell<u32>,
@@ -861,7 +895,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
             chain.token.to_string(),
             Address::ZERO.to_string(),
         ],
-        mistyped_railgun: vec![account.to_string(), broken_railgun],
+        mistyped_railgun: vec![chain.contract.to_string(), broken_railgun],
         mistyped_zcash: vec![
             <zcash_address::ZcashAddress as zcash_address::ToAddress>::from_transparent_p2pkh(
                 NetworkType::Test,
@@ -902,6 +936,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
     );
     let relayer = Relayer::new(
         plan.service,
+        plan.pricing,
         chain.clone(),
         connect(&node, &chain, "relayer", relayer_key, false, &alarms),
     );
@@ -1037,6 +1072,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         cli_seed,
         own: own.address_at(0u32, Scope::External),
         user_key,
+        other_key: key(seed, "cli-other-user"),
         maker_wire: Net::to(
             seed,
             "maker",
@@ -1062,6 +1098,7 @@ async fn simulate(seed: Seed, plan: Plan) -> Report<Plan, Ended> {
         born_at: Cell::new(0),
         unmade: Cell::new(false),
         concurrent: Cell::new(false),
+        taken_over: Cell::new(false),
         branches: branches(seed),
         typed: Cell::new(0),
         killed: Cell::new(0),
@@ -1242,6 +1279,12 @@ impl World {
             fail(
                 66,
                 "a command worked in the directory while another was working in it".into(),
+            );
+        }
+        if self.taken_over.get() {
+            fail(
+                68,
+                "a command typed for another payer than its swap's was not refused before it did anything".into(),
             );
         }
         let mut indices: BTreeMap<(u32, u32), BTreeSet<B256>> = BTreeMap::new();
@@ -1483,7 +1526,7 @@ impl World {
                                     Some(_) => return None,
                                 };
                                 self.chain
-                                    .paid_to_account(opened.id, to, amount)
+                                    .paid_to_account(opened.id, to, amount, 0)
                                     .then_some(amount)?
                             };
                             Some((amount, net))

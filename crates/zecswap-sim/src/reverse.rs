@@ -19,7 +19,7 @@ use crate::net::{Line, Net};
 use crate::node::{Node, Published, SLOT, Weather};
 use crate::panics;
 pub use crate::relayer::ReverseService;
-use crate::relayer::{Errand, FEE, Relayer, ReverseRelayer, ReverseRelayerDoor, Service};
+use crate::relayer::{Errand, FEE, Pricing, Relayer, ReverseRelayer, ReverseRelayerDoor, Service};
 use crate::run::{Report, SETTLE, connect, lives, notes, paused, shielded_to, ticks, zcash_blocks};
 use crate::seed::Seed;
 use crate::world::{CHAIN_ID, Chain, EPOCH, LATE_WINDOW, MIN_WINDOW, Shares, Skewed, UNIT, key};
@@ -297,6 +297,7 @@ fn setup(seed: Seed, plan: &Plan, start: Instant) -> (Arc<World>, Operator) {
         plan.service,
         Relayer::new(
             Service::Honest,
+            Pricing::Fixed,
             chain.clone(),
             connect(&node, &chain, "relayer", relayer_key, plan.private, &alarms),
         ),

@@ -9,7 +9,8 @@ use reqwest::header::RETRY_AFTER;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zecswap_api::relayer::{
-    Claim, Conflict, Payout, RailgunTransact, RescueDeposit, Sent, ShieldDeposit, Terms,
+    Claim, ClaimTo, Conflict, Payout, PayoutTo, RailgunTransact, RescueDeposit, Sent,
+    ShieldDeposit, Terms,
 };
 use zecswap_api::service::{ErrorCode, ErrorResponse};
 use zecswap_api::{Acceptance, Accepted, Quote, QuoteRequest, TICKET_HEADER};
@@ -334,6 +335,14 @@ impl RelayerApi {
     }
 
     pub(crate) async fn payout(&self, request: &Payout, ticket: Option<&str>) -> Result<Sent> {
+        self.0.post_for_swap("/v1/payout", request, ticket).await
+    }
+
+    pub(crate) async fn claim_to(&self, request: &ClaimTo, ticket: Option<&str>) -> Result<Sent> {
+        self.0.post_for_swap("/v1/claim", request, ticket).await
+    }
+
+    pub(crate) async fn payout_to(&self, request: &PayoutTo, ticket: Option<&str>) -> Result<Sent> {
         self.0.post_for_swap("/v1/payout", request, ticket).await
     }
 }
