@@ -1,0 +1,10 @@
+[profile.default]
+src = "evm"
+out = "out"
+libs = []
+remappings = ["testtoken/=../../../contracts/test/utils/"]
+allow_paths = ["../../../contracts/test/utils"]
+solc_version = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
