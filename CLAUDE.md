@@ -607,7 +607,8 @@ No hand-written example tests (Conventions). These stand in for them:
   rescue has no caller in `zecswap-client`: the simulation's wallet is the only one, written from
   `docs/reverse-flow.md`. Of the Zcash wallet: Orchard-pool notes and their move to Ironwood,
   Sapling and transparent funds, `import_joint_view`, `Wallet::fee`, a sweep of exactly 64 notes (a
-  64-action proof is half a minute), expiry after NU7 (120 blocks), scans over `SYNC_BATCH_SIZE`,
+  64-action proof is half a minute), expiry after NU7 (120 blocks), the crossing into NU8 (the
+  Zcash run's eras stand around NU7), scans over `SYNC_BATCH_SIZE`,
   `zcash::connect`'s endpoint settings and TLS, answers out of protocol (a tip past `u32`, a tree
   state of another fork than its blocks), the wall clock the backend stamps rows with, and spends
   that require a stored root from before the wallet's birthday. The recovery campaign checks a
@@ -638,8 +639,8 @@ No hand-written example tests (Conventions). These stand in for them:
   deposit addresses, ethers' recovery-word seeds and BIP-85 Railgun phrases (checked there against
   BIP-85's own vector), the contract's hashes, Railgun's SDK funding vector, the audit's 97 window
   cases (`windows_spec.rs`, and against the contract `test/ffi/WindowsSpecFfi.t.sol`),
-  librustzcash's NU7 heights and circuit, the Android port's vectors (`zecswap-jni/tests`), and in
-  Foundry `test/Vectors.t.sol`.
+  librustzcash's NU7 and NU8 heights and circuit, NU8's branch id as testnet's lightwalletd serves
+  it, the Android port's vectors (`zecswap-jni/tests`), and in Foundry `test/Vectors.t.sol`.
 - **The contract**: Foundry's stateful invariants (`test/*.invariants.t.sol`, which fail on any
   revert; `Ledger.invariants.t.sol` keeps every party's books to the unit among makers, users,
   relayers and hostile tokens), properties at every edge and over whole small domains (Pallas
@@ -759,10 +760,13 @@ No hand-written example tests (Conventions). These stand in for them:
   relayer's fee. Both set `paidOut`. `balanceOf` holds makers' inventory, refunds and reverse
   claims, and `withdraw` takes from it.
 - **Networks.** `Network` (`testnet` or `mainnet`) fixes the Zcash network, chains, Railgun, USDC
-  and lightwalletd. librustzcash's final NU7 releases schedule NU7 on both (mainnet 3,543,405,
-  testnet 4,465,026). Nothing checks at run time that the crates schedule the next upgrade: move
-  them before each one activates, or every Zcash transaction built after it carries the old branch
-  and nodes refuse it. While an upgrade is scheduled, a Zcash transaction's expiry stops at the
+  and lightwalletd. The crates schedule NU7 (mainnet 3,543,405, testnet 4,465,026) and NU8
+  (mainnet 3,685,000, testnet 4,726,000), NU8 from librustzcash's backport of it to the 0.25 wallet
+  line (`bfb6f9e`, its branch `michal/zcb-0.25.0-arti-0.44`), which the root manifest's
+  `[patch.crates-io]` pins until crates.io has wallet crates that schedule it. For this wallet NU8
+  changes only the branch a transaction names: v6 transactions, NU7's expiry and the same circuit.
+  Nothing checks at run time that the crates schedule the next upgrade: move them before each one
+  activates, or every Zcash transaction built after it carries the old branch and nodes refuse it. While an upgrade is scheduled, a Zcash transaction's expiry stops at the
   block before it (`expiry_before_upgrade`): one still unmined then reads as expired at activation
   and is built again under the new rules.
 
@@ -805,6 +809,9 @@ No hand-written example tests (Conventions). These stand in for them:
   Rust 1.94.1; alloy-core (`alloy-primitives`, `alloy-sol-type-parser`) runs at 1.7. `cargo update`
   stays within the pin (resolver 3).
 - `zcash_client_sqlite` needs `transparent-inputs` because `zcash_client_backend/pczt` turns it on.
+- Cargo takes `[patch]` only from the root manifest of the workspace it builds: one that builds
+  these crates as dependencies (the services, Veylor) needs the same `[patch.crates-io]` of
+  librustzcash, or it builds Zcash transactions without NU8.
 - Don't reintroduce an orchard fork or SDK patch: signing goes through pczt's public Signer.
 - Never sign EVM transactions through `ProviderBuilder::new()`'s default fillers: its nonce cache
   advances on failed sends. `evm::signing_provider` shows the safe stack.

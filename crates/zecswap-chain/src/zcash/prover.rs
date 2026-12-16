@@ -73,14 +73,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nu7_proves_both_pools_with_the_nu6_3_circuit() {
-        let nu7 = circuit_version(BranchId::Nu7).unwrap();
-        assert_eq!(nu7, circuit_version(BranchId::Nu6_3).unwrap());
-        assert_eq!(nu7, OrchardCircuitVersion::PostNu6_3);
+    fn nu7_and_nu8_prove_both_pools_with_the_nu6_3_circuit() {
+        for branch in [BranchId::Nu7, BranchId::Nu8] {
+            let circuit = circuit_version(branch).unwrap();
+            assert_eq!(circuit, OrchardCircuitVersion::PostNu6_3);
+            assert_eq!(
+                bundle_version_for_branch(branch, ValuePool::Ironwood).map(|v| v.circuit_version()),
+                Some(circuit)
+            );
+        }
         assert_eq!(
-            bundle_version_for_branch(BranchId::Nu7, ValuePool::Ironwood)
-                .map(|v| v.circuit_version()),
-            Some(nu7)
+            circuit_version(BranchId::Nu6_3).unwrap(),
+            OrchardCircuitVersion::PostNu6_3
         );
     }
 }
