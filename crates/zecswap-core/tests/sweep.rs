@@ -76,7 +76,7 @@ impl Swap {
         let (anchor, path) = single_leaf_witness(&note);
 
         let mut builder = Builder::new(
-            nu7_network(),
+            nu8_network(),
             BlockHeight::from_u32(10_000_000),
             BuildConfig::Standard {
                 sapling_anchor: None,
@@ -255,7 +255,7 @@ fn destination() -> Address {
     FullViewingKey::from(&sk).address_at(0u32, Scope::External)
 }
 
-fn nu7_network() -> LocalNetwork {
+fn nu8_network() -> LocalNetwork {
     LocalNetwork {
         overwinter: Some(BlockHeight::from_u32(1)),
         sapling: Some(BlockHeight::from_u32(2)),
@@ -268,6 +268,7 @@ fn nu7_network() -> LocalNetwork {
         nu6_2: Some(BlockHeight::from_u32(9)),
         nu6_3: Some(BlockHeight::from_u32(10)),
         nu7: Some(BlockHeight::from_u32(11)),
+        nu8: Some(BlockHeight::from_u32(12)),
     }
 }
 

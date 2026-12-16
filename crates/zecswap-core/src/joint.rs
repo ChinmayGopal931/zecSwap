@@ -89,7 +89,12 @@ impl JointAccount {
 
     /// An Orchard-only unified full viewing key, for importing as a view-only account.
     pub fn ufvk(&self, network: NetworkType) -> String {
-        unified::Ufvk::try_from_items(vec![unified::Fvk::Orchard(self.fvk.to_bytes())])
+        unified::Ufvk::try_from_items(
+            unified::Revision::R0,
+            vec![unified::Uitem::Data(unified::Fvk::Orchard(
+                self.fvk.to_bytes(),
+            ))],
+        )
             .expect("a lone Orchard FVK is a valid UFVK")
             .encode(&network)
     }
@@ -101,7 +106,7 @@ impl JointAccount {
     /// The deposit address as an Orchard-only unified address.
     pub fn unified_address(&self, network: NetworkType) -> String {
         let receiver = unified::Receiver::Orchard(self.deposit_address().to_raw_address_bytes());
-        unified::Address::try_from_items(vec![receiver])
+        unified::Address::try_from_items(unified::Revision::R0, vec![unified::Uitem::Data(receiver)])
             .expect("a lone Orchard receiver is a valid unified address")
             .encode(&network)
     }

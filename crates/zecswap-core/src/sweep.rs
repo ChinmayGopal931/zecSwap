@@ -35,7 +35,7 @@ impl SweepIntent {
 
     /// The Orchard receiver a sweep to `address` pays, if it is a unified address on `network`.
     pub fn recipient(address: &str, network: NetworkType) -> Result<Address, Error> {
-        let (actual_network, address) = unified::Address::decode(address)
+        let (actual_network, _, address) = unified::Address::decode(address)
             .map_err(|_| policy("sweep destination must be a unified address"))?;
         if actual_network != network {
             return Err(policy("sweep destination is on another network"));
