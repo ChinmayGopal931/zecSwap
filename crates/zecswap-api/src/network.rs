@@ -190,19 +190,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nu7_activates_at_each_networks_height() {
-        for (network, height) in [(Network::Mainnet, 3_543_405), (Network::Testnet, 4_465_026)] {
+    fn upgrades_activate_at_each_networks_height() {
+        for (network, upgrade, height, before, after) in [
+            (
+                Network::Mainnet,
+                NetworkUpgrade::Nu7,
+                3_543_405,
+                BranchId::Nu6_3,
+                BranchId::Nu7,
+            ),
+            (
+                Network::Testnet,
+                NetworkUpgrade::Nu7,
+                4_465_026,
+                BranchId::Nu6_3,
+                BranchId::Nu7,
+            ),
+            (
+                Network::Mainnet,
+                NetworkUpgrade::Nu8,
+                3_685_000,
+                BranchId::Nu7,
+                BranchId::Nu8,
+            ),
+            (
+                Network::Testnet,
+                NetworkUpgrade::Nu8,
+                4_726_000,
+                BranchId::Nu7,
+                BranchId::Nu8,
+            ),
+        ] {
             let zcash = network.zcash();
             let activation = BlockHeight::from_u32(height);
-            assert_eq!(
-                zcash.activation_height(NetworkUpgrade::Nu7),
-                Some(activation)
-            );
-            assert_eq!(
-                BranchId::for_height(&zcash, activation - 1),
-                BranchId::Nu6_3
-            );
-            assert_eq!(BranchId::for_height(&zcash, activation), BranchId::Nu7);
+            assert_eq!(zcash.activation_height(upgrade), Some(activation));
+            assert_eq!(BranchId::for_height(&zcash, activation - 1), before);
+            assert_eq!(BranchId::for_height(&zcash, activation), after);
         }
+    }
+
+    #[test]
+    fn nu8_carries_the_branch_id_testnet_serves() {
+        assert_eq!(u32::from(BranchId::Nu8), 0x42e1_3092);
+        assert_eq!(BranchId::try_from(0x42e1_3092), Ok(BranchId::Nu8));
     }
 }
