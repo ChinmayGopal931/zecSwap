@@ -95,8 +95,8 @@ impl JointAccount {
                 self.fvk.to_bytes(),
             ))],
         )
-            .expect("a lone Orchard FVK is a valid UFVK")
-            .encode(&network)
+        .expect("a lone Orchard FVK is a valid UFVK")
+        .encode(&network)
     }
 
     pub fn deposit_address(&self) -> orchard::Address {
@@ -106,9 +106,12 @@ impl JointAccount {
     /// The deposit address as an Orchard-only unified address.
     pub fn unified_address(&self, network: NetworkType) -> String {
         let receiver = unified::Receiver::Orchard(self.deposit_address().to_raw_address_bytes());
-        unified::Address::try_from_items(unified::Revision::R0, vec![unified::Uitem::Data(receiver)])
-            .expect("a lone Orchard receiver is a valid unified address")
-            .encode(&network)
+        unified::Address::try_from_items(
+            unified::Revision::R0,
+            vec![unified::Uitem::Data(receiver)],
+        )
+        .expect("a lone Orchard receiver is a valid unified address")
+        .encode(&network)
     }
 
     /// Combines both halves into the key that authorizes spends from this account.
