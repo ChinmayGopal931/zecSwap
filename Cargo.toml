@@ -50,3 +50,17 @@ opt-level = 3
 
 [profile.test.package.zecswap-chain]
 opt-level = 3
+
+[patch.crates-io]
+f4jumble = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+pczt = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
+zip321 = { git = "https://github.com/zcash/librustzcash", rev = "bfb6f9e67ac37aa1b0d5241eca0fcf155548b92f" }
