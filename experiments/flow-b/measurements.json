@@ -1,0 +1,375 @@
+{
+  "recorded_utc_date": "2026-12-02",
+  "machine": "Apple M1 Pro, 10 cores, 16 GiB memory, macOS arm64",
+  "praxis_revision": "22f9cf2b0835ccd618b40782d621ee35e5f0fa08",
+  "solc": "0.8.28, optimizer 200, Cancun target",
+  "payment": {
+    "setup_ms": 166.18045800000002,
+    "runs": [
+      {
+        "fixture_ms": 3.302084,
+        "native_verify_ms": 1.986459,
+        "prove_ms": 175.27925
+      },
+      {
+        "fixture_ms": 3.159292,
+        "native_verify_ms": 2.123083,
+        "prove_ms": 162.09870800000002
+      },
+      {
+        "fixture_ms": 3.0462919999999998,
+        "native_verify_ms": 1.8755,
+        "prove_ms": 192.936292
+      },
+      {
+        "fixture_ms": 2.916541,
+        "native_verify_ms": 1.9544160000000002,
+        "prove_ms": 164.6525
+      },
+      {
+        "fixture_ms": 2.9732920000000003,
+        "native_verify_ms": 1.884959,
+        "prove_ms": 162.56937499999998
+      },
+      {
+        "fixture_ms": 2.92975,
+        "native_verify_ms": 1.873125,
+        "prove_ms": 159.49687500000002
+      },
+      {
+        "fixture_ms": 2.918167,
+        "native_verify_ms": 1.9589999999999999,
+        "prove_ms": 171.610416
+      },
+      {
+        "fixture_ms": 2.894417,
+        "native_verify_ms": 1.9020000000000001,
+        "prove_ms": 148.90683399999998
+      },
+      {
+        "fixture_ms": 2.906625,
+        "native_verify_ms": 1.856,
+        "prove_ms": 158.267709
+      }
+    ]
+  },
+  "praxis": {
+    "crs_cache": "Empty directory on first run. Subsequent orders in the same process.",
+    "runs": [
+      {
+        "claim_ms": 237.925375,
+        "lock_ms": 52340.428709,
+        "verify_ms": 793.5594169999999,
+        "wire_bytes": 4831019
+      },
+      {
+        "claim_ms": 232.281583,
+        "lock_ms": 8805.099166,
+        "verify_ms": 894.294208,
+        "wire_bytes": 4831019
+      },
+      {
+        "claim_ms": 223.985459,
+        "lock_ms": 8145.299208000001,
+        "verify_ms": 707.6882089999999,
+        "wire_bytes": 4831019
+      },
+      {
+        "claim_ms": 233.99854200000001,
+        "lock_ms": 8887.679667,
+        "verify_ms": 735.9894999999999,
+        "wire_bytes": 4831019
+      },
+      {
+        "claim_ms": 226.946875,
+        "lock_ms": 8713.042459,
+        "verify_ms": 665.450042,
+        "wire_bytes": 4831019
+      },
+      {
+        "claim_ms": 221.601708,
+        "lock_ms": 8131.705584,
+        "verify_ms": 638.613625,
+        "wire_bytes": 4831019
+      },
+      {
+        "claim_ms": 224.111208,
+        "lock_ms": 8328.194249999999,
+        "verify_ms": 690.736833,
+        "wire_bytes": 4831019
+      }
+    ]
+  },
+  "ethereum": {
+    "chain_id": 31337,
+    "client": "anvil/v1.3.1",
+    "gas_used": {
+      "direct_proof": {
+        "fund": 76935,
+        "publish_fixture_checkpoint": 46255,
+        "claim": 334499,
+        "refund": 56583
+      },
+      "praxis_credential": {
+        "fund": 97075,
+        "claim": 63922,
+        "refund": 56583
+      }
+    },
+    "wallet_sample": {
+      "confirmations": 2,
+      "inclusion_height": 4470029,
+      "maker_payment": {
+        "bytes": 9166,
+        "fee_zat": 10000,
+        "in_process_submit_and_verify_ms": 11.859166,
+        "ironwood_actions": 2,
+        "prepare_and_prove_ms": 3593.470083,
+        "sign_extract_store_ms": 19.469709
+      },
+      "onward_spend_height": 4470031,
+      "onward_zat": 70000000,
+      "paid_zat": 75000000,
+      "payment_txid": "e3831e084e05a8d5d8625bfe7f687a6ce0026d66c2e7bd202594c840622a59af",
+      "recipient": "utest1mdepjqqgxkw2cgcft42tnjcyevl38xkm7883xmk52hw67kw492fg4996gzg7hhqwc2dk8sxlkzu3x3l8u6dt5gxvsdq6umx0lgxueprc",
+      "recipient_raw_hex": "d921d4e3328eacc65c1968d6cacc5d0e3604e8e70d2165a338ea5b1860d01b22386dbbf6e702fd15bb7503",
+      "spend_txid": "0007ab2b9014bc98d5d341739063b0db8ddaca74d4af9047bed737f6c9819620",
+      "user_onward_spend": {
+        "bytes": 9166,
+        "fee_zat": 10000,
+        "in_process_submit_and_verify_ms": 10.506667,
+        "ironwood_actions": 2,
+        "prepare_and_prove_ms": 955.3756249999999,
+        "sign_extract_store_ms": 18.903541999999998
+      },
+      "wallet_at_depth_1": {
+        "spendable_zat": 0,
+        "total_zat": 75000000
+      },
+      "wallet_at_depth_2": {
+        "spendable_zat": 75000000,
+        "total_zat": 75000000
+      }
+    }
+  },
+  "wallet": {
+    "clock": "CPU operations use wall time. Ledger blocks advance explicitly.",
+    "fixture": "Local post-NU7 testnet ledger and in-memory lightwalletd. Independent wallet databases.",
+    "ledger_verifier_key_setup_ms": 1312.3021669999998,
+    "prover": "First maker payment builds the circuit keys. Later payments and onward spends reuse them.",
+    "samples": [
+      {
+        "confirmations": 2,
+        "inclusion_height": 4470029,
+        "maker_payment": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 13.258417,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 3935.06275,
+          "sign_extract_store_ms": 21.16525
+        },
+        "onward_spend_height": 4470031,
+        "onward_zat": 70000000,
+        "paid_zat": 75000000,
+        "payment_txid": "98268f69c80e36136c9cf1c0ca692bd6ac4d1656661f7db80632b12e01e00266",
+        "recipient": "utest19vt6k3m5g7n7la0und9qd2v4l2pknyjs0na8z9yel7f9tgpehdxrehac2vnvc7r6kl2la2jezu50fqca0mzcrktzwcxdg0gt5qs44n48",
+        "recipient_raw_hex": "032028e8b64c86e1a149e3867a45637e2d98fa9c418fb104f753d9c1fa76b2052a6cc90e06035f4ffe78a7",
+        "spend_txid": "bfe617e1eb9f745f266b94a53b0bed0d088ed60051669889766b0c5325f6d49a",
+        "user_onward_spend": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 15.587292000000001,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 993.301291,
+          "sign_extract_store_ms": 27.258750000000003
+        },
+        "wallet_at_depth_1": {
+          "spendable_zat": 0,
+          "total_zat": 75000000
+        },
+        "wallet_at_depth_2": {
+          "spendable_zat": 75000000,
+          "total_zat": 75000000
+        }
+      },
+      {
+        "confirmations": 2,
+        "inclusion_height": 4470029,
+        "maker_payment": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 13.427125,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1417.5510840000002,
+          "sign_extract_store_ms": 23.716291000000002
+        },
+        "onward_spend_height": 4470031,
+        "onward_zat": 70000000,
+        "paid_zat": 75000000,
+        "payment_txid": "366fbad22042a252da6a404f0569211557249968bd22b7c54654cb37f287c463",
+        "recipient": "utest1luem5tzdzlrf3yuxl94glhvjxsnvcy5rnnvjc5mz48tqulm26g0zcd032mr387ul20anh3vdg7p37q8ktmfm72e48pafrkluk5cvaf7s",
+        "recipient_raw_hex": "b9aea09e4908bd5a89d66c091e4c9d05f93ecf0d432dcded5f587f1bc095c1b0a00cc426da3382dad9b03b",
+        "spend_txid": "561f5b6e8f95feb354d1ed811b36d21dd32f7d9298b03b562ad4607a0624e780",
+        "user_onward_spend": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 13.047125,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1097.7925420000001,
+          "sign_extract_store_ms": 21.715292
+        },
+        "wallet_at_depth_1": {
+          "spendable_zat": 0,
+          "total_zat": 75000000
+        },
+        "wallet_at_depth_2": {
+          "spendable_zat": 75000000,
+          "total_zat": 75000000
+        }
+      },
+      {
+        "confirmations": 2,
+        "inclusion_height": 4470029,
+        "maker_payment": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 20.786667,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1628.288666,
+          "sign_extract_store_ms": 24.394375
+        },
+        "onward_spend_height": 4470031,
+        "onward_zat": 70000000,
+        "paid_zat": 75000000,
+        "payment_txid": "3f3b8d39f838ee94083b647f4c4db2d9ae2309f0771051c0140f03cceb46a81d",
+        "recipient": "utest18utyxdaauh628c3zunsdq7vya65f4npe3xxxl8fxhhhchf2zw54fqff63g4uqtzz67aktg352el59playqjkjscgpm36y2xlvcmmreff",
+        "recipient_raw_hex": "a8b0d68e385e6eec8e31a683f95344aa001e21d6614ea307b61330561dad15efa583b1618f9cd28dd6f106",
+        "spend_txid": "fe9269ca7f0c4347f16a4c5f3950043f44301c196163b1c0fe820f56fe0758cd",
+        "user_onward_spend": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 11.957749999999999,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1888.926708,
+          "sign_extract_store_ms": 20.549292
+        },
+        "wallet_at_depth_1": {
+          "spendable_zat": 0,
+          "total_zat": 75000000
+        },
+        "wallet_at_depth_2": {
+          "spendable_zat": 75000000,
+          "total_zat": 75000000
+        }
+      },
+      {
+        "confirmations": 2,
+        "inclusion_height": 4470029,
+        "maker_payment": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 11.47275,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1446.393125,
+          "sign_extract_store_ms": 18.620749999999997
+        },
+        "onward_spend_height": 4470031,
+        "onward_zat": 70000000,
+        "paid_zat": 75000000,
+        "payment_txid": "a4fc8fb623ff4c4674c9bba80f3f810c86232ec9f74015598d045b0a8c4bed33",
+        "recipient": "utest1qy55aqyayr07fpn2ruj9ahnrdxv076rnt2mfr4k9m5hvv42j6z3q3dx8xa4xhlqlgktv9d6wq3l8hmatlf7dm72p96k9qf6jlgtlqrta",
+        "recipient_raw_hex": "9a847255c7c1fadd02521cf1df3c1e761e2607eb0584c3d414a036297a07bcaf692308cf74f0801cc28001",
+        "spend_txid": "4a802352f07bc0ca06cfae4b192116427c534cea925bf761d4999f270f30aa82",
+        "user_onward_spend": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 10.798959,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1204.092833,
+          "sign_extract_store_ms": 17.921958
+        },
+        "wallet_at_depth_1": {
+          "spendable_zat": 0,
+          "total_zat": 75000000
+        },
+        "wallet_at_depth_2": {
+          "spendable_zat": 75000000,
+          "total_zat": 75000000
+        }
+      },
+      {
+        "confirmations": 2,
+        "inclusion_height": 4470029,
+        "maker_payment": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 15.673458000000002,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 971.541292,
+          "sign_extract_store_ms": 22.408
+        },
+        "onward_spend_height": 4470031,
+        "onward_zat": 70000000,
+        "paid_zat": 75000000,
+        "payment_txid": "f9d2dbf3b8d541393d0e3d9e54eb0f1b018b53864b25b762c8b05032b06b32d9",
+        "recipient": "utest1yahvwrtrsuq5ttj0wxlpyk8zzhlqmgswvq4mezpld5tpltc49fd9e2pu4rg30jtn8x2s4vaa8zzv3p5vzz9v4vme84z0f5dcgguv7g06",
+        "recipient_raw_hex": "15b9ba8187abd1dbbfba3099d298d093ccc165ed4c38a89487baa20cf0f46f6b0188807f27112fd5ae41b4",
+        "spend_txid": "cdbe9cb4db113fa63ff1a248898b7e5dcb272cd299265659bd99e37a3f287385",
+        "user_onward_spend": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 20.628542,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1032.080334,
+          "sign_extract_store_ms": 18.510166
+        },
+        "wallet_at_depth_1": {
+          "spendable_zat": 0,
+          "total_zat": 75000000
+        },
+        "wallet_at_depth_2": {
+          "spendable_zat": 75000000,
+          "total_zat": 75000000
+        }
+      },
+      {
+        "confirmations": 2,
+        "inclusion_height": 4470029,
+        "maker_payment": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 11.882833,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 1084.6595,
+          "sign_extract_store_ms": 28.199708
+        },
+        "onward_spend_height": 4470031,
+        "onward_zat": 70000000,
+        "paid_zat": 75000000,
+        "payment_txid": "637dc187a187ed0977b490bdfc9619ca83270cae3e6f6353bdc80a21bef2062d",
+        "recipient": "utest1ztge5pf52wc7aeu6upynt50wswtf47y9v0ph96gewy8q994qfhmjxjfvp3lhckk67q8rw7wff4quwhw2y2wwmzh6tkspun28ssga466a",
+        "recipient_raw_hex": "2200b1a37b4795dc61ea4517fd354dd3da6653bb20463f172345a854b5db4104c9b00fcf74482c4692bd01",
+        "spend_txid": "1e0f76f7610a8eec67471ffe2f15ef702b4942deddf647bfc819328efe0c3ca8",
+        "user_onward_spend": {
+          "bytes": 9166,
+          "fee_zat": 10000,
+          "in_process_submit_and_verify_ms": 12.245375,
+          "ironwood_actions": 2,
+          "prepare_and_prove_ms": 997.978375,
+          "sign_extract_store_ms": 20.404208
+        },
+        "wallet_at_depth_1": {
+          "spendable_zat": 0,
+          "total_zat": 75000000
+        },
+        "wallet_at_depth_2": {
+          "spendable_zat": 75000000,
+          "total_zat": 75000000
+        }
+      }
+    ],
+    "build_profile": "workspace test profile (optimized Zcash crypto), rustc 1.92"
+  },
+  "rust_praxis": "1.99.1, --release, RAYON_NUM_THREADS=8"
+}

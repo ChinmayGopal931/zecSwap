@@ -1,0 +1,23 @@
+{
+  "observed_zcash_testnet": {
+    "height": 4688845,
+    "txid": "0c5b60f02fd856606692b20c368b980f306375f53d1696ac7fac25921378f70a",
+    "block_hash": "00000915d7bc0d6fb5a7d93b5818da979047ff83bccc448298028d979821d6c3",
+    "second_block_hash": "00000f2028a5b7ce89e680f10d4bb3d1999b8f92e71923d46d8c762620813ec7",
+    "actions": 2,
+    "raw_bytes": 9461,
+    "block_timestamp_gap_seconds": 47
+  },
+  "simulated_sepolia": {
+    "method": "eth_simulateV1",
+    "chain_id": 11155111,
+    "base_height": 12258467,
+    "base_hash": "0x83b7cd182df0767035dfaa6c6d501e4620a92af7528a14be16d647f59c499ecc",
+    "claim_gas": 153926,
+    "maker_credit_token_units": 100000000,
+    "token_decimals": 6,
+    "escrow_remaining": 0,
+    "synthetic_witness": true,
+    "proof_plus_ciphertext_bytes": 4831019
+  }
+}

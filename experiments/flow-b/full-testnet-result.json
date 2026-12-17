@@ -1,0 +1,147 @@
+{
+  "date": "2026-12-02",
+  "samples": 1,
+  "upstream_revision": "22f9cf2b0835ccd618b40782d621ee35e5f0fa08",
+  "hardware": {
+    "machine": "Apple M1 Pro",
+    "ram_gib": 16,
+    "rayon_threads": 8,
+    "praxis_build": "release, CPU",
+    "wallet_build": "Rust dev profile"
+  },
+  "seal": {
+    "compressed_credential": "03c3441a25b0ef318c5ce4f59d5df562f2a2d8ce43f9a5f8bdec19d1e20342f3a7",
+    "encrypt_seconds": 739.276861417,
+    "gates_max": 1694,
+    "n_vars": 391693,
+    "profile": "raw-main-bn254",
+    "setup_seconds": 18.342221,
+    "wire_bytes": 8483999110
+  },
+  "decryption": {
+    "compressed_credential": "03c3441a25b0ef318c5ce4f59d5df562f2a2d8ce43f9a5f8bdec19d1e20342f3a7",
+    "credential_verified": true,
+    "decrypt_seconds": 1061.264762584,
+    "profile": "raw-main-bn254",
+    "setup_seconds": 15.084757417,
+    "wire_bytes": 8483999110
+  },
+  "transport": {
+    "transport": "HTTP over 127.0.0.1",
+    "target_mbps": 100,
+    "received_bytes": 8483999110,
+    "elapsed_seconds": 678.7369533749297,
+    "effective_mbps": 99.99749172711977,
+    "sha256": "c2b07d30f95e354560eb354d4d27f5f25f51007d4efe3dda6c679b9f171b4faf",
+    "sender_receiver_hash_match": true
+  },
+  "standalone_post_settlement_gigabit_transfer": {
+    "transport": "HTTP over 127.0.0.1",
+    "target_mbps": 1000.0,
+    "received_bytes": 8483999110,
+    "elapsed_seconds": 67.87660975,
+    "effective_mbps": 999.9319814289929,
+    "sha256": "c2b07d30f95e354560eb354d4d27f5f25f51007d4efe3dda6c679b9f171b4faf",
+    "sender_receiver_hash_match": true
+  },
+  "same_order_replay_reused_both_transactions": true,
+  "synthetic_witness": true,
+  "full_size_proof_of_correct_encryption": false,
+  "sepolia": {
+    "chain_id": 11155111,
+    "policy_confirmations": 3,
+    "asset": "tUSD",
+    "token_decimals": 6,
+    "credited_units": 100000000,
+    "escrow_remaining_units": 0,
+    "claim_calldata_bytes": 100,
+    "all_setup_and_order_gas_cost_wei": 12889627116192,
+    "transactions": {
+      "token": {
+        "txid": "0xe062b64b9dcc277a92acdd7cee46c6e8445664c6013ac4ce8ecb7f68718583b1",
+        "block": 12258579,
+        "block_hash": "0x422a2f29ab958654f6cf3480106f666b8fa9b40c5009f24c0cb26677023b7060",
+        "gas_used": 4915099,
+        "gas_cost_wei": 4915138320792,
+        "block_timestamp_utc": "2026-12-02T19:29:00+00:00",
+        "contract": "0x3c274114dBD9Ca1d16Bfa32AB2b1aEcF520c4711"
+      },
+      "escrow": {
+        "txid": "0x20ff2e47d0f0ef9b6c0edef6f9413b5d4ef2b16456f4484cf5e183284f78549e",
+        "block": 12258580,
+        "block_hash": "0x0a76b13c6eafbe012e3f5ace37fb1bb2dfc6e3667f2ccc22c52bdeccc17cd3c4",
+        "gas_used": 7208020,
+        "gas_cost_wei": 7208077664160,
+        "block_timestamp_utc": "2026-12-02T19:29:12+00:00",
+        "contract": "0x8959E23f31b3C1b02a5E9fc1F4A7A9Ef5E9Fb9B3"
+      },
+      "mint": {
+        "txid": "0x1384cf8962054a1d10a8acefde1a896688a9e93b38611584b2eb95d583937c33",
+        "block": 12258581,
+        "block_hash": "0x6f46ec7f06437d80cc60e10161245824267cbdfec970d0ceb7aa71d79ab0c3b1",
+        "gas_used": 128135,
+        "gas_cost_wei": 128136025080,
+        "block_timestamp_utc": "2026-12-02T19:29:24+00:00"
+      },
+      "approve": {
+        "txid": "0x82e17b3821c374dd426d3bfdd6657ba792cb1022fc81c8dde72fd4574bce7ebf",
+        "block": 12258582,
+        "block_hash": "0x03985d64a07a2c1608e07f4a1eb82be8c1d0bef6a119aac9c937be6b39210dd7",
+        "gas_used": 128058,
+        "gas_cost_wei": 128059024464,
+        "block_timestamp_utc": "2026-12-02T19:29:36+00:00"
+      },
+      "fund": {
+        "txid": "0xf14069a6eabebdf8fd3d3b2eb284dfbfb0a361e92d22dcedea323b2d82b240a5",
+        "block": 12258583,
+        "block_hash": "0xa1af7a7f26d77800f7fca2c395336f2ea127cb926c2a17136862e749f7e908b2",
+        "gas_used": 356303,
+        "gas_cost_wei": 356305850424,
+        "block_timestamp_utc": "2026-12-02T19:29:48+00:00",
+        "blockscout": "https://eth-sepolia.blockscout.com/tx/0xf14069a6eabebdf8fd3d3b2eb284dfbfb0a361e92d22dcedea323b2d82b240a5",
+        "erc20_transfer_units": 100000000
+      },
+      "claim": {
+        "txid": "0x0b31d31dc4cbe60c095a46e76fd04d6da5e2a030c5105a25426876de092c8a74",
+        "block": 12258721,
+        "block_hash": "0xe7612d36eec658e6b0431fb11eefe20be4d25d1958c42eaf2346cdb51b1d0fc1",
+        "gas_used": 153909,
+        "gas_cost_wei": 153910231272,
+        "block_timestamp_utc": "2026-12-02T20:02:00+00:00",
+        "blockscout": "https://eth-sepolia.blockscout.com/tx/0x0b31d31dc4cbe60c095a46e76fd04d6da5e2a030c5105a25426876de092c8a74",
+        "erc20_transfer_units": 100000000
+      }
+    }
+  },
+  "zcash_testnet": {
+    "policy_confirmations": 2,
+    "txid": "7db5be9ee0845e38caf64c81496e9917be174c02196665362c3f76d41dbb0845",
+    "height": 4688970,
+    "wallet_scanned_height": 4688971,
+    "received_zat": 1000000,
+    "spendable_zat": 1000000,
+    "block_hash": "00001e4a631facc29cdfa21624d24f3c37ff201baf23aae970675e1ce3cc23d4",
+    "second_block_hash": "00001dbd1749bb3e1dc6f5b5ab0771dc0c575763cb00b7863d8d754e44b0fd51",
+    "actions": 2,
+    "ironwood_actions": 2,
+    "orchard_actions": 0,
+    "raw_bytes": 9166,
+    "block_timestamp_gap_seconds": 12,
+    "sender_fee_zat": 10000,
+    "cipherscan": "https://api.testnet.cipherscan.app/api/tx/7db5be9ee0845e38caf64c81496e9917be174c02196665362c3f76d41dbb0845"
+  },
+  "wall_seconds": {
+    "fund_to_spendable": 859.0457489490509,
+    "fund_to_both_confirmed": 1968.4077248573303,
+    "zec_broadcast_to_spendable": 92.14603090286255,
+    "fund_to_zec_broadcast": 766.8997180461884,
+    "claim_submission_to_three_confirmations": 30.10442876815796
+  },
+  "observations_utc": {
+    "fund_submitted": "2026-12-02T19:29:29.792911+00:00",
+    "zec_broadcast_started": "2026-12-02T19:42:16.692629+00:00",
+    "wallet_observed_spendable": "2026-12-02T19:43:48.838660+00:00",
+    "claim_submitted": "2026-12-02T20:01:48.096207+00:00",
+    "maker_claim_confirmed": "2026-12-02T20:02:18.200636+00:00"
+  }
+}
